@@ -37,7 +37,36 @@ LumiNoxe/
 
 ## Quick Start
 
-### 1. Deploy Server (`server/`)
+### 1. One-Line Server Deployment (`install-server.sh`)
+```bash
+# Minimal (auto-detects public IPv4 & generates random TURN password)
+curl -fsSL https://raw.githubusercontent.com/giantstriker/LumiNoxe/main/install-server.sh | sudo bash
+
+# Custom ports, UDP relay range & concurrency limit
+curl -fsSL https://raw.githubusercontent.com/giantstriker/LumiNoxe/main/install-server.sh \
+  | sudo bash -s -- \
+    --host 1.2.3.4 \
+    --hub-port 18000 \
+    --turn-port 43478 \
+    --relay-range 49160-49200 \
+    --max-streams 1
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--host <IP>` | Auto-detected | Server public IPv4 (`PUBLIC_HOST`) |
+| `--hub-port <PORT>` | `18000` | Local Nginx reverse-proxy upstream port |
+| `--hub-bind <IP>` | `127.0.0.1` | Hub bind IP (keep loopback behind Nginx) |
+| `--turn-port <PORT>` | `43478` | `coturn` listening port (`TCP + UDP`) |
+| `--relay-range <MIN-MAX>` | `49160-49200` | WebRTC UDP relay port range (e.g. `50000-50060`) |
+| `--turn-pass <PASS>` | Random 24-char | `coturn` password (existing `.env` password is preserved) |
+| `--max-streams <N>` | `1` | Max concurrent streams per account (`0` = unlimited) |
+| `--no-coturn` | Enabled | Disable built-in `coturn` (use with `--turn-host`) |
+| `--dir <PATH>` | `/opt/luminoxe-server` | Server install directory |
+| `--mirror <PREFIX>` | None | Optional GitHub download mirror prefix |
+| `--upgrade` | Off | Update code & rebuild container while preserving `.env` |
+
+Or deploy manually from `server/`:
 ```bash
 cd server
 cp .env.example .env

@@ -37,7 +37,36 @@ LumiNoxe/
 
 ## 快速开始
 
-### 1. 部署服务端（`server/`）
+### 1. 一行命令快速部署服务端（`install-server.sh`）
+```bash
+# 极简部署（自动探测公网 IPv4 并生成随机 TURN 密码）
+curl -fsSL https://raw.githubusercontent.com/giantstriker/LumiNoxe/main/install-server.sh | sudo bash
+
+# 自定义端口、WebRTC 中继端口段与单账号并发数
+curl -fsSL https://raw.githubusercontent.com/giantstriker/LumiNoxe/main/install-server.sh \
+  | sudo bash -s -- \
+    --host 1.2.3.4 \
+    --hub-port 18000 \
+    --turn-port 43478 \
+    --relay-range 49160-49200 \
+    --max-streams 1
+```
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--host <IP>` | 自动探测公网 IPv4 | 云服务器公网 IP（`PUBLIC_HOST`） |
+| `--hub-port <端口>` | `18000` | 宿主机 Nginx 反代端口 |
+| `--hub-bind <IP>` | `127.0.0.1` | Hub 监听地址（保持本机供 Nginx 反代） |
+| `--turn-port <端口>` | `43478` | `coturn` 监听端口（需放行 `TCP + UDP`） |
+| `--relay-range <起-止>` | `49160-49200` | WebRTC 中继 UDP 端口段（如 `50000-50060`） |
+| `--turn-pass <密码>` | 自动随机 24 位 | `coturn` 密码（重复运行自动保留原有密码） |
+| `--max-streams <数字>` | `1` | 单账号最大并发串流数（`0` 表示不限制） |
+| `--no-coturn` | 默认开启 | 禁用内置 `coturn`（可配合 `--turn-host` 用外部中继） |
+| `--dir <目录>` | `/opt/luminoxe-server` | 服务端部署目录 |
+| `--mirror <前缀>` | 无 | 可选 GitHub 下载加速前缀（如 `https://gh-proxy.com/`） |
+| `--upgrade` | 关闭 | 仅升级代码与容器，保留现有 `.env` 配置 |
+
+也可手动部署 `server/`：
 ```bash
 cd server
 cp .env.example .env
