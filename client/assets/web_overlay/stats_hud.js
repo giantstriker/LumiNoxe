@@ -292,6 +292,14 @@
       idrReset: "重置",
       reconn: "重连",
       recoveringFrame: "画面恢复中…",
+      nat: "NAT",
+      natLocal: "本端",
+      natHost: "被控",
+      natOpen: "公网",
+      natCone: "圆锥",
+      natSym: "对称(NAT4)",
+      natBlocked: "受限",
+      natUnknown: "检测中",
     },
     "zh-TW": {
       rtt: "延遲",
@@ -311,6 +319,14 @@
       idrReset: "重置",
       reconn: "重連",
       recoveringFrame: "畫面恢復中…",
+      nat: "NAT",
+      natLocal: "本端",
+      natHost: "被控",
+      natOpen: "公網",
+      natCone: "圓錐",
+      natSym: "對稱(NAT4)",
+      natBlocked: "受限",
+      natUnknown: "檢測中",
     },
     en: {
       rtt: "Latency",
@@ -330,6 +346,14 @@
       idrReset: "Resets",
       reconn: "Reconn",
       recoveringFrame: "Recovering frame…",
+      nat: "NAT",
+      natLocal: "Local",
+      natHost: "Host",
+      natOpen: "Open",
+      natCone: "Cone",
+      natSym: "Sym(NAT4)",
+      natBlocked: "Blocked",
+      natUnknown: "...",
     },
     ja: {
       rtt: "遅延",
@@ -349,6 +373,14 @@
       idrReset: "リセット",
       reconn: "再接続",
       recoveringFrame: "映像を回復中…",
+      nat: "NAT",
+      natLocal: "端末",
+      natHost: "ホスト",
+      natOpen: "公開",
+      natCone: "コーン",
+      natSym: "対称(NAT4)",
+      natBlocked: "制限",
+      natUnknown: "検出中",
     },
   };
   T = I18N[detectLang()] || I18N.en;
@@ -426,6 +458,85 @@
   let lastPingMs = null;
   let lastPingAt = 0;
   let pingInFlight = false;
+  let natStarted = false;
+  let localNatType = "unknown";
+  let hostNatType = "unknown";
+
+  function labelNat(kind) {
+    if (kind === "open") return T.natOpen;
+    if (kind === "cone") return T.natCone;
+    if (kind === "symmetric") return T.natSym;
+    if (kind === "blocked") return T.natBlocked;
+    return T.natUnknown;
+  }
+
+  function startNatDetectionOnce() {
+    if (natStarted) return;
+    natStarted = true;
+    // 1. Fetch controlled PC's NAT type from Hub (skipped on direct local LAN URL)
+    const m = location.pathname.match(/^\/n\/([^/]+)\//);
+    const isLan = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$)/i.test(location.hostname || "");
+    if (m && !isLan) {
+      fetch(`/lp-api/nodes/${encodeURIComponent(decodeURIComponent(m[1]))}/lan-info`, {
+        credentials: "same-origin",
+        cache: "no-store",
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d && d.ok && d.host_nat) hostNatType = String(d.host_nat);
+        })
+        .catch(() => {});
+    } else if (isLan) {
+      hostNatType = "open";
+    }
+    // 2. Probe controlling browser's NAT type via dual-STUN srflx port comparison
+    try {
+      const RTC = OrigRTC || window.RTCPeerConnection;
+      if (typeof RTC !== "function") return;
+      const pc = new RTC({
+        iceServers: [
+          { urls: "stun:stun.miwifi.com:3478" },
+          { urls: "stun:stun.qq.com:3478" },
+          { urls: "stun:stun.cloudflare.com:3478" },
+        ],
+      });
+      pc.createDataChannel("nat");
+      const srflxPairs = new Set();
+      const srflxPorts = new Set();
+      let hostPublic = false;
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        try { pc.close(); } catch (_e) {}
+        if (hostPublic) localNatType = "open";
+        else if (srflxPorts.size > 1) localNatType = "symmetric";
+        else if (srflxPairs.size >= 1) localNatType = "cone";
+        else localNatType = "blocked";
+      };
+      pc.onicecandidate = (ev) => {
+        if (!ev || !ev.candidate || !ev.candidate.candidate) {
+          finish();
+          return;
+        }
+        const cand = ev.candidate.candidate;
+        const ms = cand.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\s+(\d+)\s+typ\s+(srflx|host)\b/);
+        if (!ms) return;
+        const ip = ms[1], port = ms[2], typ = ms[3];
+        if (typ === "srflx") {
+          srflxPairs.add(`${ip}:${port}`);
+          srflxPorts.add(port);
+          if (srflxPorts.size > 1) finish();
+        } else if (typ === "host") {
+          if (!/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(ip)) {
+            hostPublic = true;
+          }
+        }
+      };
+      pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(finish);
+      setTimeout(finish, 2200);
+    } catch (_ne) {}
+  }
 
   function ensureHud() {
     if (hud) return hud;
@@ -536,6 +647,10 @@
       `<div class="lp-row"><span class="lp-k">${T.bitrate}</span><span class="lp-v">${bitTxt}</span></div>` +
       `<div class="lp-row"><span class="lp-k">${T.format}</span><span class="lp-v">${fmtTxt}</span></div>` +
       `<div class="lp-row"><span class="lp-k">${T.route}</span><span class="lp-v ${routeCls}">${routeTxt}</span></div>`;
+    const bothSym = localNatType === "symmetric" && hostNatType === "symmetric";
+    const anyBlocked = localNatType === "blocked" || hostNatType === "blocked";
+    const natCls = (bothSym || anyBlocked) ? "lp-warn" : ((localNatType === "cone" || localNatType === "open" || hostNatType === "cone" || hostNatType === "open") ? "lp-good" : "lp-sub");
+    html += `<div class="lp-row"><span class="lp-k">${T.nat}</span><span class="lp-sub ${natCls}">${T.natLocal} ${labelNat(localNatType)} / ${T.natHost} ${labelNat(hostNatType)}</span></div>`;
     if (extra.length) {
       html += `<div class="lp-row"><span class="lp-k"></span><span class="lp-sub">${extra.join(" · ")}</span></div>`;
     }
@@ -557,6 +672,7 @@
   }
 
   async function sampleOnce(nativeEl) {
+    startNatDetectionOnce();
     const nowWall = performance.now();
     const m = {
       rttMs: null,

@@ -107,15 +107,15 @@ def main() -> int:
         if index_html.exists():
             itxt = index_html.read_text(encoding="utf-8", errors="ignore")
             itxt = re.sub(tag_re, "", itxt)
-            itag = '<script src="./lp-overlay/qos_defaults.js?v=28"></script>'
+            itag = '<script src="./lp-overlay/qos_defaults.js?v=29"></script>'
             itxt = itxt.replace("</head>", itag + "</head>", 1) if "</head>" in itxt else (itag + itxt)
             index_html.write_text(itxt, encoding="utf-8")
         htxt = stream_html.read_text(encoding="utf-8", errors="ignore")
         htxt = re.sub(tag_re, "", htxt)
         tags = (
-            '<script src="./lp-overlay/qos_defaults.js?v=28"></script>'
-            '<script src="./lp-overlay/stats_hud.js?v=28"></script>'
-            '<script src="./lp-overlay/touch_controls.js?v=28"></script>'
+            '<script src="./lp-overlay/qos_defaults.js?v=29"></script>'
+            '<script src="./lp-overlay/stats_hud.js?v=29"></script>'
+            '<script src="./lp-overlay/touch_controls.js?v=29"></script>'
         )
         htxt = htxt.replace("</head>", tags + "</head>", 1) if "</head>" in htxt else (tags + htxt)
         stream_html.write_text(htxt, encoding="utf-8")

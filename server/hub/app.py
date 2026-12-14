@@ -122,6 +122,7 @@ class TunnelSession:
         self.js_asset_cache: dict[str, tuple[bytes, str, str]] = {}
         self.lan_ip: str = ""
         self.web_port: int = 0
+        self.nat_type: str = ""
         self.closed = False
 
     def video_queue_metrics(self) -> dict[str, int]:
@@ -194,6 +195,10 @@ class TunnelSession:
             q = self.ws_queues.get(sid)
             if q:
                 q.put_nowait(None)
+        elif mtype == "nat_report":
+            nt = str(msg.get("nat_type") or "").strip().lower()
+            if nt in ("open", "cone", "symmetric", "blocked", "unknown"):
+                self.nat_type = nt
 
     def dispatch_binary(self, raw: bytes) -> None:
         self.bytes_transferred += len(raw)
@@ -388,9 +393,9 @@ def _html_resp(request: web.Request, text: str, lang: str, status: int = 200) ->
 QOS_DEFAULTS_PATH = Path(__file__).resolve().parent / "qos_defaults.js"
 STATS_HUD_PATH = Path(__file__).resolve().parent / "stats_hud.js"
 TOUCH_CTRL_PATH = Path(__file__).resolve().parent / "touch_controls.js"
-QOS_DEFAULTS_TAG = '<script src="/lp-assets/qos_defaults.js?v=28"></script>'
-STATS_HUD_TAG = '<script src="/lp-assets/stats_hud.js?v=28"></script>'
-TOUCH_CTRL_TAG = '<script src="/lp-assets/touch_controls.js?v=28"></script>'
+QOS_DEFAULTS_TAG = '<script src="/lp-assets/qos_defaults.js?v=29"></script>'
+STATS_HUD_TAG = '<script src="/lp-assets/stats_hud.js?v=29"></script>'
+TOUCH_CTRL_TAG = '<script src="/lp-assets/touch_controls.js?v=29"></script>'
 
 _MOONLIGHT_JS_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
@@ -1354,6 +1359,7 @@ async def handle_node_lan_info(request: web.Request) -> web.Response:
             "lan_url": lan_url,
             "same_public_ip": same_pub,
             "same_lan_subnet": same_sub,
+            "host_nat": session.nat_type or "unknown",
         }
     )
 

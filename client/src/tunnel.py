@@ -4,8 +4,10 @@ import asyncio
 import base64
 import ipaddress
 import json
+import os
 import socket
 import ssl
+import struct
 import threading
 from typing import Any, Callable, Optional
 
@@ -71,6 +73,85 @@ def detect_lan_ipv4() -> str:
             if c.startswith(prefix):
                 return c
     return candidates[0] if candidates else ""
+
+
+def _stun_mapped_addr(sock: socket.socket, host: str, port: int) -> tuple[str, int] | None:
+    """Send a single RFC 5389 STUN Binding Request and parse XOR-MAPPED-ADDRESS / MAPPED-ADDRESS."""
+    try:
+        addrs = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)
+        if not addrs:
+            return None
+        dst = addrs[0][4]
+        magic = 0x2112A442
+        txid = os.urandom(12)
+        req = struct.pack("!HHI12s", 0x0001, 0, magic, txid)
+        sock.sendto(req, dst)
+        data, _ = sock.recvfrom(1024)
+        if len(data) < 20:
+            return None
+        mtype, mlen, rmagic, rtx = struct.unpack("!HHI12s", data[:20])
+        if mtype != 0x0101 or rmagic != magic or rtx != txid:
+            return None
+        off = 20
+        end = min(len(data), 20 + mlen)
+        while off + 4 <= end:
+            atype, alen = struct.unpack("!HH", data[off : off + 4])
+            off += 4
+            if off + alen > end:
+                break
+            aval = data[off : off + alen]
+            off += (alen + 3) & ~3
+            if atype == 0x0020 and alen >= 8 and aval[1] == 0x01:  # XOR-MAPPED-ADDRESS (IPv4)
+                xport = struct.unpack("!H", aval[2:4])[0] ^ (magic >> 16)
+                xip = struct.unpack("!I", aval[4:8])[0] ^ magic
+                return socket.inet_ntoa(struct.pack("!I", xip)), xport
+            if atype == 0x0001 and alen >= 8 and aval[1] == 0x01:  # MAPPED-ADDRESS (IPv4)
+                mport = struct.unpack("!H", aval[2:4])[0]
+                return socket.inet_ntoa(aval[4:8]), mport
+    except Exception:
+        return None
+    return None
+
+
+def detect_nat_type() -> str:
+    """Lightweight RFC 5389 dual-STUN NAT probe: 'open' | 'cone' | 'symmetric' | 'blocked' | 'unknown'."""
+    servers = (
+        ("stun.miwifi.com", 3478),
+        ("stun.qq.com", 3478),
+        ("stun.cloudflare.com", 3478),
+        ("stun.l.google.com", 19302),
+    )
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.settimeout(1.2)
+        s.bind(("0.0.0.0", 0))
+        local_port = s.getsockname()[1]
+        local_ip = detect_lan_ipv4()
+        results: list[tuple[str, int]] = []
+        for h, p in servers:
+            res = _stun_mapped_addr(s, h, p)
+            if res:
+                results.append(res)
+                if len(results) >= 2:
+                    break
+        if not results:
+            return "blocked"
+        ip1, port1 = results[0]
+        if local_ip and ip1 == local_ip and port1 == local_port:
+            return "open"
+        if len(results) >= 2:
+            ip2, port2 = results[1]
+            if ip1 == ip2 and port1 == port2:
+                return "cone"
+            return "symmetric"
+        return "unknown"
+    except Exception:
+        return "unknown"
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
 
 
 def to_ws_url(server_url: str, path: str = "/lp-tunnel") -> str:
@@ -241,6 +322,15 @@ class EmbeddedTunnelClient:
                         self._set_status(True, f"已连接 ({nid})")
                         self._log(f"内置 WSS 隧道已连接服务端: 节点={nid} ({ws_url})")
 
+                        async def _probe_and_report_nat() -> None:
+                            try:
+                                nat = await asyncio.to_thread(detect_nat_type)
+                                if not ws.closed:
+                                    await ws.send_str(json.dumps({"type": "nat_report", "nat_type": nat}))
+                            except Exception:
+                                pass
+
+                        asyncio.create_task(_probe_and_report_nat())
                         await self._serve_tunnel(ws, local_session)
                 except asyncio.CancelledError:
                     break
