@@ -4,6 +4,19 @@
 
 All notable changes to LumiNoxe are documented in this file.
 
+## [v1.0.1] - 2026-12-14
+
+### Added
+- One-line Linux server installer (`install-server.sh`) with CLI flags for custom `--host`, `--hub-port`, `--turn-port`, `--relay-range`, `--max-streams`, `--mirror`, and `--upgrade`.
+- Automated multi-arch (`linux/amd64` + `linux/arm64`) Docker Hub publishing (`giantsriker/luminoxe`).
+- Mobile 2-finger pinch-zoom (`1.0x–4.0x`) and 3-finger pan with pixel-accurate direct touch and 1-tap reset pill.
+- Dual-end NAT type detection (browser dual-STUN + Windows host RFC 5389 STUN probe) shown in the Stats HUD.
+
+### Changed & Fixed
+- Redesigned Stats HUD into a compact top-center 2-line horizontal bar.
+- Locked sidebar mode indicator to read-only `Local Stream` when streaming over LAN (`192.168.x.x` / `10.x.x.x`), without applying WAN WSS 8 Mbps throttling on LAN.
+- Fixed false LAN detection across two different LANs sharing the same `192.168.x.x` subnet by requiring same router public IP + `/24` match + active reachability ping probe.
+
 ## [v1.0.0] - 2026-12-14
 
 ### Server (`server/`)
