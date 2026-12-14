@@ -347,16 +347,16 @@ def _embed_web_overlays(web_dir: Path, log: Callable[[str], None]) -> None:
         if index_html.exists():
             idx_txt = index_html.read_text(encoding="utf-8", errors="ignore")
             idx_txt = re.sub(tag_re, "", idx_txt)
-            idx_tag = '<script src="./lp-overlay/qos_defaults.js?v=27"></script>'
+            idx_tag = '<script src="./lp-overlay/qos_defaults.js?v=28"></script>'
             idx_txt = idx_txt.replace("</head>", idx_tag + "</head>", 1) if "</head>" in idx_txt else (idx_tag + idx_txt)
             index_html.write_text(idx_txt, encoding="utf-8")
 
         html_txt = stream_html.read_text(encoding="utf-8", errors="ignore")
         html_txt = re.sub(tag_re, "", html_txt)
         tags = (
-            '<script src="./lp-overlay/qos_defaults.js?v=27"></script>'
-            '<script src="./lp-overlay/stats_hud.js?v=27"></script>'
-            '<script src="./lp-overlay/touch_controls.js?v=27"></script>'
+            '<script src="./lp-overlay/qos_defaults.js?v=28"></script>'
+            '<script src="./lp-overlay/stats_hud.js?v=28"></script>'
+            '<script src="./lp-overlay/touch_controls.js?v=28"></script>'
         )
         if "</head>" in html_txt:
             html_txt = html_txt.replace("</head>", tags + "</head>", 1)

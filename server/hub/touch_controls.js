@@ -3296,17 +3296,31 @@
           syncAfkSidebarBtn();
         }
         if (b.parentNode && !b.parentNode.querySelector("[data-lp-mode-btn]")) {
+          const isLocalLan = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$)/i.test(location.hostname || "");
           const modeBtn = document.createElement("button");
           modeBtn.type = "button";
           modeBtn.dataset.lpModeBtn = "1";
           modeBtn.dataset.lpCustom = "1";
-          modeBtn.textContent = `⇄ ${T.sb_mode}`;
-          modeBtn.addEventListener("click", (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            closeMoonlightSidebar();
-            toggleModeMenu(true);
-          });
+          if (isLocalLan) {
+            const lanLabels = {
+              "zh-CN": "本地串流",
+              "zh-TW": "本地串流",
+              en: "Local Stream",
+              ja: "ローカル配信",
+            };
+            modeBtn.textContent = `🏠 ${lanLabels[LANG] || lanLabels.en}`;
+            modeBtn.disabled = true;
+            modeBtn.style.opacity = "0.78";
+            modeBtn.style.cursor = "default";
+          } else {
+            modeBtn.textContent = `⇄ ${T.sb_mode}`;
+            modeBtn.addEventListener("click", (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              closeMoonlightSidebar();
+              toggleModeMenu(true);
+            });
+          }
           const anchor = b.parentNode.querySelector("[data-lp-afk-btn]") || b;
           b.parentNode.insertBefore(modeBtn, anchor.nextSibling);
         }

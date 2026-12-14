@@ -25,11 +25,18 @@
           }
         }
         if (!hasV1) {
-          if (!cfg.dataTransport || cfg.dataTransport === "auto") {
-            cfg.dataTransport = "websocket";
-          }
-          if (cfg.bitrate == null || cfg.bitrate === 10000) {
-            cfg.bitrate = 8000;
+          var isLocalHost = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$)/i.test(location.hostname || "");
+          if (!isLocalHost) {
+            if (!cfg.dataTransport || cfg.dataTransport === "auto") {
+              cfg.dataTransport = "websocket";
+            }
+            if (cfg.bitrate == null || cfg.bitrate === 10000) {
+              cfg.bitrate = 8000;
+            }
+          } else {
+            if (cfg.bitrate == null || cfg.bitrate === 10000) {
+              cfg.bitrate = 20000;
+            }
           }
           localStorage.setItem(FLAG_V1, "1");
         }
