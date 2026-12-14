@@ -4205,7 +4205,7 @@
     zoomPill.type = "button";
     zoomPill.id = "lp-zoom-pill";
     zoomPill.style.cssText =
-      "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:99997;" +
+      "position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:99997;" +
       "background:rgba(15,23,42,0.82);color:#e2e8f0;border:1px solid rgba(96,165,250,0.45);" +
       "border-radius:999px;padding:4px 12px;font:600 12px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;" +
       "backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);box-shadow:0 4px 14px rgba(0,0,0,0.35);" +

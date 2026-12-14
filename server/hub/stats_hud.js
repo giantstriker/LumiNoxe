@@ -391,45 +391,42 @@
     .video-stats { display: none !important; }
     #lp-stats-hud {
       position: fixed;
-      top: 10px;
-      left: 12px;
+      top: 6px;
+      left: 50%;
+      transform: translateX(-50%);
       z-index: 99999;
       pointer-events: none;
       user-select: none;
-      background: rgba(10, 18, 34, 0.78);
+      background: rgba(10, 18, 34, 0.76);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      border-radius: 10px;
-      padding: 8px 12px;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 9px;
+      padding: 4px 10px;
       color: #e2e8f0;
-      font: 500 12px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Consolas, monospace;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-      min-width: 196px;
+      font: 500 11px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", Consolas, monospace;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+      max-width: calc(100vw - 16px);
       display: none;
     }
     #lp-stats-hud.visible { display: block; }
-    #lp-stats-hud .lp-row {
+    #lp-stats-hud .lp-line {
       display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 14px;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    #lp-stats-hud .lp-k { color: #94a3b8; font-size: 11px; }
+    #lp-stats-hud .lp-sep { color: rgba(148, 163, 184, 0.45); }
+    #lp-stats-hud .lp-k { color: #94a3b8; font-size: 10.5px; }
     #lp-stats-hud .lp-v { font-weight: 700; font-variant-numeric: tabular-nums; color: #f8fafc; }
     #lp-stats-hud .lp-good { color: #4ade80; }
     #lp-stats-hud .lp-warn { color: #fbbf24; }
     #lp-stats-hud .lp-bad  { color: #f87171; }
-    #lp-stats-hud .lp-sub  { color: #cbd5e1; font-weight: 500; font-size: 11px; }
-    #lp-stats-hud .lp-afk  {
-      margin-top: 4px;
-      padding-top: 4px;
-      border-top: 1px solid rgba(148, 163, 184, 0.18);
-      color: #fde68a;
-      font-size: 11px;
-      font-weight: 700;
-      text-align: center;
-    }
+    #lp-stats-hud .lp-sub  { color: #cbd5e1; font-weight: 500; font-size: 10.5px; }
+    #lp-stats-hud .lp-afk-inline { color: #fde68a; font-weight: 700; }
     #lp-idr-pill {
       position: fixed;
       top: 12px;
@@ -641,34 +638,42 @@
     const routeCls = m.routeKind === "p2p" ? "lp-good" : (m.routeKind === "ws" ? "lp-good" : (m.routeKind === "turn" ? "lp-warn" : "lp-sub"));
     const routeTxt = m.routeKind === "p2p" ? T.p2p : (m.routeKind === "turn" ? T.turn : (m.routeKind === "ws" ? T.ws : "--"));
 
-    let html =
-      `<div class="lp-row"><span class="lp-k">${T.rtt}</span><span class="lp-v ${rttClass(m.rttMs)}">${rttTxt}</span></div>` +
-      `<div class="lp-row"><span class="lp-k">${T.fps}</span><span class="lp-v">${fpsTxt}</span></div>` +
-      `<div class="lp-row"><span class="lp-k">${T.bitrate}</span><span class="lp-v">${bitTxt}</span></div>` +
-      `<div class="lp-row"><span class="lp-k">${T.format}</span><span class="lp-v">${fmtTxt}</span></div>` +
-      `<div class="lp-row"><span class="lp-k">${T.route}</span><span class="lp-v ${routeCls}">${routeTxt}</span></div>`;
+    const sep = `<span class="lp-sep">·</span>`;
+    const line1Parts = [
+      `<span class="lp-v ${rttClass(m.rttMs)}">${rttTxt}</span>`,
+      `<span class="lp-v">${fpsTxt}</span>`,
+      `<span class="lp-v">${bitTxt}</span>`,
+    ];
+    if (fmtTxt !== "--") line1Parts.push(`<span class="lp-sub">${fmtTxt}</span>`);
+    line1Parts.push(`<span class="lp-v ${routeCls}">${routeTxt}</span>`);
+
     const bothSym = localNatType === "symmetric" && hostNatType === "symmetric";
     const anyBlocked = localNatType === "blocked" || hostNatType === "blocked";
     const natCls = (bothSym || anyBlocked) ? "lp-warn" : ((localNatType === "cone" || localNatType === "open" || hostNatType === "cone" || hostNatType === "open") ? "lp-good" : "lp-sub");
-    html += `<div class="lp-row"><span class="lp-k">${T.nat}</span><span class="lp-sub ${natCls}">${T.natLocal} ${labelNat(localNatType)} / ${T.natHost} ${labelNat(hostNatType)}</span></div>`;
+    const line2Parts = [
+      `<span class="${natCls}">${T.nat} ${T.natLocal}:${labelNat(localNatType)} / ${T.natHost}:${labelNat(hostNatType)}</span>`,
+    ];
     if (extra.length) {
-      html += `<div class="lp-row"><span class="lp-k"></span><span class="lp-sub">${extra.join(" · ")}</span></div>`;
+      line2Parts.push(`<span class="lp-sub">${extra.join(" ")}</span>`);
     }
     if (health.length) {
       const hCls = (m.lossPct && m.lossPct >= 1) || m.dropped > 0 ? "lp-warn" : "lp-sub";
-      html += `<div class="lp-row"><span class="lp-k"></span><span class="${hCls}">${health.join(" · ")}</span></div>`;
+      line2Parts.push(`<span class="${hCls}">${health.join(" ")}</span>`);
     }
     if (diag.idrResets > 0 || diag.reconnects > 0) {
       const dParts = [];
-      if (diag.idrResets > 0) dParts.push(`${T.idrReset} ${diag.idrResets}`);
-      if (diag.reconnects > 0) dParts.push(`${T.reconn} ${diag.reconnects}`);
-      html += `<div class="lp-row"><span class="lp-k"></span><span class="lp-sub">${dParts.join(" · ")}</span></div>`;
+      if (diag.idrResets > 0) dParts.push(`${T.idrReset}:${diag.idrResets}`);
+      if (diag.reconnects > 0) dParts.push(`${T.reconn}:${diag.reconnects}`);
+      line2Parts.push(`<span class="lp-sub">${dParts.join(" ")}</span>`);
     }
     const afk = window.__LP_AFK_STATE__;
     if (afk && afk.active) {
-      html += `<div class="lp-afk">🌙 ${T.afkTag}${afk.kbps ? ` (${afk.kbps} Kbps)` : ""}</div>`;
+      line2Parts.push(`<span class="lp-afk-inline">🌙 ${T.afkTag}${afk.kbps ? `(${afk.kbps}K)` : ""}</span>`);
     }
-    el.innerHTML = html;
+
+    el.innerHTML =
+      `<div class="lp-line">${line1Parts.join(sep)}</div>` +
+      `<div class="lp-line">${line2Parts.join(sep)}</div>`;
   }
 
   async function sampleOnce(nativeEl) {
