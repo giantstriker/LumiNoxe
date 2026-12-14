@@ -1,0 +1,50 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# PyInstaller build artifacts & release bundles (upload to GitHub Releases, do not commit binaries)
+client/build/
+client/dist/
+release/
+*.egg-info/
+
+# Runtime & local user configs (NEVER commit secrets, tokens, or pairing data)
+server/.env
+server/.env.*
+!server/.env.example
+server/data/
+server/hub/data/
+*.db
+*.db-journal
+*.db-wal
+*.bak
+*luminoxe_client.json
+*luminaplay_client.json
+*remoteplay_client.json
+.runtime/
+*.log
+*.tmp
+
+# Private keys & certificates
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Optional: uncomment below if you prefer not to commit large upstream ZIP bundles (~62 MB)
+client/packages/*.zip
+
+# OS & IDE metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

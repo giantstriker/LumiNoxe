@@ -1,0 +1,66 @@
+LumiNoxe — Deployment Wrapper & Integration Scripts
+Copyright (C) 2026 LumiNoxe Contributors
+
+LumiNoxe is a lightweight packaging and integration wrapper built on top of
+Foundation Sunshine, Moonlight Web Stream (moonlight-web), and coturn. All
+core media capture, encoding, streaming, playback, and relay capabilities are
+provided by these upstream open-source projects.
+
+This wrapper is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See LICENSE for the full text.
+
+===============================================================================
+UPSTREAM SOFTWARE, ASSETS & ATTRIBUTION NOTICES
+===============================================================================
+
+1. Foundation Sunshine (core host engine, unmodified portable ZIP)
+   - Upstream : https://github.com/AlkaidLab/foundation-sunshine
+   - Fork of  : https://github.com/SunshineStream/Sunshine
+                https://github.com/LizardByte/Sunshine
+   - License  : GNU General Public License v3.0 (GPL-3.0)
+   - Location : client/packages/Sunshine-Windows-AMD64-portable.zip
+                (extracted to .runtime/sunshine/ on install)
+   - Branding : Per upstream NOTICE, "Foundation Sunshine", its logo, and
+                related branding belong to AlkaidLab and are not covered by
+                GPL-3.0. LumiNoxe is an unofficial packaging wrapper and is
+                neither affiliated with nor endorsed by AlkaidLab.
+   - All upstream notices under .runtime/sunshine/LICENSE, NOTICE, licenses/,
+     and tools/ are preserved verbatim.
+
+2. Moonlight Web Stream (core web client/server, moonlight-web v3.0.2)
+   - Upstream : https://github.com/MrCreativ3001/moonlight-web-stream
+   - License  : GNU General Public License v3.0 or later (GPL-3.0-or-later)
+   - Location : client/packages/moonlight-web-v3.0.2-windows.zip
+                (extracted to .runtime/moonlight-web/ on install)
+   - Wrapper usage: Configures config.json and injects stats_hud.js &
+     touch_controls.js into stream.html without altering upstream binaries.
+
+3. coturn (STUN/TURN relay installed inside server container via Debian apt)
+   - Upstream : https://github.com/coturn/coturn
+   - License  : BSD-3-Clause
+   - Location : server/Dockerfile, server/entrypoint.py, server/docker-compose.yml
+
+4. Application Icon (client/assets/app.ico)
+   - Source   : Copied directly from LizardByte/Sunshine
+                (assets/web/images/sunshine.ico,
+                https://github.com/LizardByte/Sunshine)
+   - License  : GPL-3.0 (upstream Sunshine project artwork).
+   - Note     : Replace client/assets/app.ico with separate artwork if
+                distributing publicly under an independent brand.
+
+5. Mainland China IPv4 CIDR Table (server/hub/cn_cidrs.bin)
+   - Source   : Compiled from APNIC public RIR delegation statistics
+                https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-latest
+   - Location : server/hub/cn_cidrs.bin (used by server/hub/captcha.py)
+
+6. Mobile Touch Controls UX Reference
+   - The browser overlay script client/assets/web_overlay/touch_controls.js
+     draws UX inspiration from mobile touch layouts in:
+     * moonlight-stream/moonlight-android (GPL-3.0)
+     * ClassicOldSong/moonlight-android / Artemis (GPL-3.0)
+     * qiin2333/moonlight-vplus (GPL-3.0)
+
+For the complete upstream and dependency breakdown, see
+THIRD_PARTY_LICENSES.md (Chinese: THIRD_PARTY_LICENSES_cn.md).

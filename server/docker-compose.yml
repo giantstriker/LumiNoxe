@@ -1,0 +1,130 @@
+# ==============================================================================
+# LumiNoxe Single-Container Server Compose (luminoxe = hub + coturn)
+# LumiNoxe 服务端单容器编排文件（单容器内置 hub 转发网关 + coturn 中继）
+# ==============================================================================
+#
+# [Directory Structure & Host <-> Container Mapping / 目录结构与 Docker 内外映射总览]
+#
+#   Host (outside Docker, customizable)             Container (inside Docker, DO NOT change paths)
+#   宿主机（Docker 外，按需调整）                     容器内（Docker 内，固定路径勿改）
+#   ──────────────────────────────────────────────────────────────────────────────────────────────
+#   server/
+#   ├── .env                         ──(env vars)──▶  Process env (ports / public IP / TURN pass)
+#   │                                 (注入环境变量)   进程环境变量（控制端口 / 公网 IP / 密码）
+#   ├── docker-compose.yml           ──(compose)───▶  Starts single container `luminoxe`
+#   ├── nginx-existing-example.conf  ──(host Nginx)▶  Reverse proxy -> 127.0.0.1:18000
+#   ├── data/ (or named volume)      ──(volume)────▶  /data (hub.db & .session_secret)
+#   ├── turnserver.conf (optional)   ──(ro mount)──▶  /etc/luminoxe/turnserver.conf (custom override)
+#   ├── Dockerfile / entrypoint.py   ──(build)─────▶  /app/entrypoint.py (runs hub + coturn)
+#   └── hub/                         ──(build)─────▶  /app/*.py, *.js, cn_cidrs.bin
+#
+# [Editing Guide / 修改原则]
+#   • Edit `.env` (copied from `.env.example`) for daily configuration; usually no edits needed here.
+#     日常配置请直接修改同目录下的 `.env`（复制自 `.env.example`），一般无需修改本文件。
+#   • [EDITABLE / 可改]     Safe to customize for your server. / 可按服务器实际情况调整。
+#   • [DO NOT EDIT / 禁止改] Required for NAT traversal or internal paths; changing may break startup/data.
+#                           关系到穿透网络或容器内固定路径，改错会导致启动失败或数据丢失。
+# ==============================================================================
+
+services:
+  luminoxe:
+    # [KEEP DEFAULT / 一般勿改] Build unified image from Dockerfile in this directory.
+    # 从当前目录 Dockerfile 构建单容器镜像。
+    build: .
+
+    # [EDITABLE / 可改] Container name (view prefixed [hub]/[coturn] logs via: docker logs -f luminoxe).
+    # 容器名称（查看带 [hub]/[coturn] 前缀的日志：docker logs -f luminoxe）。
+    container_name: luminoxe
+
+    # [RECOMMENDED / 建议保持] Auto-restart on host reboot or unexpected exit.
+    # 宿主机重启或进程异常退出时自动拉起。
+    restart: unless-stopped
+
+    # [DO NOT EDIT / 不要改] MUST use `host` networking mode!
+    # Why: coturn binds a range of UDP relay ports (default 49160-49200/udp); Docker bridge NAT
+    #      adds heavy overhead and breaks WebRTC NAT traversal.
+    # Safe: hub binds only to 127.0.0.1:18000 by default (loopback-only for host Nginx).
+    # 原因：coturn 需要直接绑定宿主机 UDP 中继端口段（默认 49160-49200/udp），bridge 桥接 NAT
+    #       会消耗大量内存并导致 WebRTC 打洞/中继异常；hub 默认只监听 127.0.0.1:18000，不直接暴露公网。
+    network_mode: host
+
+    # [EDITABLE / 可改] Container log rotation cap to prevent disk exhaustion.
+    # 容器日志滚动上限，防止长期运行占满磁盘。
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    # Environment variables: [DO NOT EDIT / 禁止改] the left-hand key names;
+    # change values in `.env` on the host instead. / 左侧键名禁止修改，右侧参数请在 `.env` 中修改。
+    environment:
+      # [EDIT IN .env / 在 .env 中改] Hub bind host & port (default 127.0.0.1:18000 for host Nginx).
+      # If you change HUB_PORT, update host Nginx `proxy_pass` to match!
+      # 默认监听 127.0.0.1:18000 供本机 Nginx 反代；若改动 HUB_PORT，必须同步修改 Nginx 的 proxy_pass！
+      HUB_LISTEN_HOST: ${HUB_BIND_IP:-127.0.0.1}
+      HUB_LISTEN_PORT: ${HUB_PORT:-18000}
+
+      # [EDITABLE / 可改] Web portal display title. / 网页门户标题。
+      PORTAL_TITLE: ${PORTAL_TITLE:-LumiNoxe 私有云串流中心}
+
+      # [EDITABLE / 可改] Max concurrent streams per account (default 1; set 0 for unlimited).
+      # 单个账号允许的最大并发串流数（默认 1，同一账号最多 1 路同时串流；设为 0 表示不限制）。
+      MAX_STREAMS_PER_USER: ${MAX_STREAMS_PER_USER:-1}
+
+      # [OPTIONAL / 可留空] Cookie signing secret; auto-generated & persisted in /data/.session_secret if empty.
+      # 登录 Cookie 签名密钥；留空时首次启动会自动生成并持久化到 /data/.session_secret。
+      SESSION_SECRET: ${SESSION_SECRET:-}
+
+      # [REQUIRED IN .env / 必填，在 .env 中改] Server public IPv4 for coturn external-ip.
+      # 云服务器公网 IPv4（供 coturn 宣告外网地址，填错会导致无法穿透）。
+      PUBLIC_HOST: ${PUBLIC_HOST:?PUBLIC_HOST is required in .env}
+
+      # [OPTIONAL / 一般留空] External TURN host override; defaults to PUBLIC_HOST.
+      # 默认等同 PUBLIC_HOST；若使用外部独立 TURN 服务器，可在 .env 中单独指定。
+      TURN_HOST: ${TURN_HOST:-${PUBLIC_HOST}}
+
+      # [EDITABLE / 可改] coturn realm, port, username & password (auto-pushed to clients by hub).
+      # Default TURN_PORT uses non-standard 43478 (instead of 3478) to reduce ISP STUN/TURN QoS.
+      # coturn 鉴权域、端口、用户名与密码（由服务端自动下发给客户端；默认用高位端口 43478 避开 3478 特征限速）。
+      TURN_REALM: ${TURN_REALM:-luminoxe}
+      TURN_PORT: ${TURN_PORT:-43478}
+      TURN_USER: ${TURN_USER:-luminoxe}
+      TURN_PASS: ${TURN_PASS:?TURN_PASS is required in .env}
+
+      # [EDITABLE, SYNC WITH FIREWALL / 可改，需与防火墙同步放行] WebRTC UDP relay port range.
+      # WebRTC 中继 UDP 端口段，必须与云服务器安全组/防火墙一致。
+      TURN_MIN_PORT: ${TURN_MIN_PORT:-49160}
+      TURN_MAX_PORT: ${TURN_MAX_PORT:-49200}
+
+      # [EDITABLE / 可改] Run built-in coturn (`true`) or disable to use an external TURN server (`false`).
+      # 是否启用内置 coturn；若改用外部独立 TURN 服务器可设为 false。
+      ENABLE_COTURN: ${ENABLE_COTURN:-true}
+
+      # [DO NOT EDIT / 禁止修改] Container data path; MUST match `:/data` in `volumes:` below!
+      # 容器内数据目录路径，必须与下方 volumes 右侧的 :/data 完全一致！
+      DATA_DIR: /data
+
+    # ==========================================================================
+    # Host <-> Container Volume Mappings (format: <host_path_or_volume> : <container_path>)
+    # Docker 内外数据映射（格式：宿主机路径或命名卷 : 容器内路径）
+    #   • Left of `:`  = Host side  [EDITABLE / 可按需改]
+    #   • Right of `:` = Container side [DO NOT EDIT / 禁止修改]
+    # ==========================================================================
+    volumes:
+      # [REQUIRED / 必需映射] Persists SQLite DB (hub.db: admin/users/invites/nodes) & .session_secret.
+      # Uses Docker named volume `hub-data` by default. To store files directly in a host folder
+      # for easy inspection/backup, replace with:  - ./data:/data
+      # 持久化数据库（hub.db）与会话密钥（.session_secret）；默认用命名卷 `hub-data`，
+      # 若想直接在宿主机目录查看和备份数据库，可改为：  - ./data:/data
+      - hub-data:/data
+
+      # [OPTIONAL OVERRIDE / 可选高级映射] Custom turnserver.conf override (not needed by default).
+      # Uncomment below and place `turnserver.conf` next to this file to fully override coturn config:
+      # 默认自动根据 .env 生成 coturn 配置；如需手工接管 turnserver.conf，取消下面注释并放入同目录即可：
+      # - ./turnserver.conf:/etc/luminoxe/turnserver.conf:ro
+
+# Named volume definition (harmless to keep even if switching to `./data:/data` bind mount).
+# 命名卷声明（若上方改用宿主机目录 `./data:/data`，保留此处不影响运行）。
+volumes:
+  hub-data:
