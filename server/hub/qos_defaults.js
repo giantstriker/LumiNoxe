@@ -142,6 +142,7 @@
       var cachedLanIp = "";
       var serverSameLan = false;
       var viewerLanIps = [];
+      var pingState = "pending"; // "pending" | "ok" | "mixed_blocked" | "unreachable"
       var inSameLan = false;
 
       var same24 = function (a, b) {
@@ -151,15 +152,36 @@
         return pa.length === 4 && pb.length === 4 && pa[0] === pb[0] && pa[1] === pb[1] && pa[2] === pb[2];
       };
       var recomputeSameLan = function () {
-        if (!cachedLanUrl || !cachedLanIp) {
+        // Gate 1: Server MUST confirm same router/public IP (never falsely match two different 192.168.1.x LANs!)
+        if (!serverSameLan || !cachedLanUrl || !cachedLanIp) {
           inSameLan = false;
           return;
         }
-        if (viewerLanIps.length > 0) {
-          inSameLan = viewerLanIps.some(function (vip) { return same24(vip, cachedLanIp); });
-        } else {
-          inSameLan = serverSameLan;
+        // Gate 2: If browser exposes local private IPv4, /24 subnet MUST ALSO match
+        if (viewerLanIps.length > 0 && !viewerLanIps.some(function (vip) { return same24(vip, cachedLanIp); })) {
+          inSameLan = false;
+          return;
         }
+        // Gate 3: Reachability ping must not have failed
+        inSameLan = (pingState === "ok" || pingState === "mixed_blocked");
+      };
+      var runLanPing = function (url) {
+        if (!url) return;
+        var t0 = performance.now();
+        var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        var tid = ctrl ? setTimeout(function () { ctrl.abort(); }, 900) : null;
+        fetch(url, { mode: "no-cors", cache: "no-store", signal: ctrl ? ctrl.signal : undefined })
+          .then(function () {
+            if (tid) clearTimeout(tid);
+            pingState = "ok";
+            recomputeSameLan();
+          })
+          .catch(function () {
+            if (tid) clearTimeout(tid);
+            var dt = performance.now() - t0;
+            pingState = (location.protocol === "https:" && dt < 40) ? "mixed_blocked" : "unreachable";
+            recomputeSameLan();
+          });
       };
 
       // Probe controlling device's local private IPv4 (if exposed by browser) for /24 subnet check
@@ -196,6 +218,9 @@
               if (d.lan_url) cachedLanUrl = d.lan_url;
               if (d.lan_ip) cachedLanIp = d.lan_ip;
               serverSameLan = Boolean(d.same_lan_subnet || d.same_public_ip);
+              if (serverSameLan && cachedLanUrl && pingState === "pending") {
+                runLanPing(cachedLanUrl);
+              }
               recomputeSameLan();
             }
             return cachedLanUrl;

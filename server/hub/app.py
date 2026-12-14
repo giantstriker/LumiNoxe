@@ -388,9 +388,9 @@ def _html_resp(request: web.Request, text: str, lang: str, status: int = 200) ->
 QOS_DEFAULTS_PATH = Path(__file__).resolve().parent / "qos_defaults.js"
 STATS_HUD_PATH = Path(__file__).resolve().parent / "stats_hud.js"
 TOUCH_CTRL_PATH = Path(__file__).resolve().parent / "touch_controls.js"
-QOS_DEFAULTS_TAG = '<script src="/lp-assets/qos_defaults.js?v=26"></script>'
-STATS_HUD_TAG = '<script src="/lp-assets/stats_hud.js?v=26"></script>'
-TOUCH_CTRL_TAG = '<script src="/lp-assets/touch_controls.js?v=26"></script>'
+QOS_DEFAULTS_TAG = '<script src="/lp-assets/qos_defaults.js?v=27"></script>'
+STATS_HUD_TAG = '<script src="/lp-assets/stats_hud.js?v=27"></script>'
+TOUCH_CTRL_TAG = '<script src="/lp-assets/touch_controls.js?v=27"></script>'
 
 _MOONLIGHT_JS_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (

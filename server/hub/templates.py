@@ -676,7 +676,10 @@ async function delNode(btn) {{
   else alert(L.delFail + r.status);
 }}
 
-// Auto-verify LAN /24 IP segment (browser WebRTC host IP if exposed, else server same-router IP match)
+// Dual-layer LAN verification:
+// 1. Server MUST confirm same router public IP (or same LAN subnet when Hub is self-hosted on LAN) — prevents false matches between two different 192.168.x.x LANs!
+// 2. If browser exposes local private IPv4, /24 subnet MUST ALSO match (AND, not OR).
+// 3. Perform a real reachability ping probe to lanUrl before showing "· LAN" (rejects unreachable/AP-isolated hosts).
 (function initLanAutoSwitch() {{
   const btns = Array.from(document.querySelectorAll('a.btn-enter[data-lan-url]')).filter(b => b.dataset.lanUrl);
   if (!btns.length) return;
@@ -685,22 +688,40 @@ async function delNode(btn) {{
     const a = ipA.split('.'), b = ipB.split('.');
     return a.length === 4 && b.length === 4 && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
   }}
-  function applyLan(viewerLanIps) {{
+  async function pingLanUrl(url) {{
+    const t0 = performance.now();
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tid = ctrl ? setTimeout(() => ctrl.abort(), 900) : null;
+    try {{
+      await fetch(url, {{ mode: 'no-cors', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined }});
+      if (tid) clearTimeout(tid);
+      return 'ok';
+    }} catch (_err) {{
+      if (tid) clearTimeout(tid);
+      const dt = performance.now() - t0;
+      // On HTTPS pages, browsers may synchronously block http:// mixed-content probes (<40ms) without sending packets
+      if (location.protocol === 'https:' && dt < 40) return 'mixed_blocked';
+      return 'unreachable';
+    }}
+  }}
+  async function applyLan(viewerLanIps) {{
     for (const btn of btns) {{
       const lanIp = btn.dataset.lanIp || '';
       const lanUrl = btn.dataset.lanUrl || '';
-      const matched = viewerLanIps.length > 0
-        ? viewerLanIps.some(vip => same24(vip, lanIp))
-        : (btn.dataset.sameLan === '1');
-      if (matched && lanUrl) {{
-        btn.href = lanUrl;
-        btn.target = '_blank';
-        btn.rel = 'noopener';
-        if (!btn.dataset.lanTagged) {{
-          btn.dataset.lanTagged = '1';
-          btn.title = lanUrl;
-          btn.textContent = btn.textContent + ' · LAN';
-        }}
+      // Gate 1: Server must confirm same public IP / same router (NEVER match two different LANs that both use 192.168.1.x!)
+      if (btn.dataset.sameLan !== '1' || !lanUrl) continue;
+      // Gate 2: If browser exposed local IPv4(s), /24 subnet must ALSO match
+      if (viewerLanIps.length > 0 && !viewerLanIps.some(vip => same24(vip, lanIp))) continue;
+      // Gate 3: Active reachability ping check
+      const pingRes = await pingLanUrl(lanUrl);
+      if (pingRes === 'unreachable') continue;
+      btn.href = lanUrl;
+      btn.target = '_blank';
+      btn.rel = 'noopener';
+      if (!btn.dataset.lanTagged) {{
+        btn.dataset.lanTagged = '1';
+        btn.title = lanUrl;
+        btn.textContent = btn.textContent + ' · LAN';
       }}
     }}
   }}
