@@ -6,6 +6,7 @@ on:
     tags: ["v*"]
     paths:
       - "server/**"
+      - "docs/DOCKERHUB_README.md"
       - ".github/workflows/docker-publish.yml"
   workflow_dispatch:
     inputs:
@@ -59,3 +60,12 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Update Docker Hub repository description
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ secrets.DOCKERHUB_USERNAME }}/luminoxe
+          short-description: Single-container LumiNoxe streaming gateway (hub + coturn) for Sunshine & moonlight-web
+          readme-filepath: ./docs/DOCKERHUB_README.md

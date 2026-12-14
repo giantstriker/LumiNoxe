@@ -1,4 +1,4 @@
-> **[English](./README.md) | 简体中文**
+> **[English](./README.md) | 简体中文** · **Docker Hub 官方镜像：[`giantsriker/luminoxe`](https://hub.docker.com/r/giantsriker/luminoxe)**
 
 # LumiNoxe
 
@@ -65,6 +65,11 @@ curl -fsSL https://raw.githubusercontent.com/giantstriker/LumiNoxe/main/install-
 | `--dir <目录>` | `/opt/luminoxe-server` | 服务端部署目录 |
 | `--mirror <前缀>` | 无 | 可选 GitHub 下载加速前缀（如 `https://gh-proxy.com/`） |
 | `--upgrade` | 关闭 | 仅升级代码与容器，保留现有 `.env` 配置 |
+
+也可以直接从 **[Docker Hub (`giantsriker/luminoxe`)](https://hub.docker.com/r/giantsriker/luminoxe)** 拉取预构建的双架构（`amd64` + `arm64`）官方镜像：
+```bash
+docker pull giantsriker/luminoxe:latest
+```
 
 也可手动部署 `server/`：
 ```bash

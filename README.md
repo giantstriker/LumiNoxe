@@ -1,4 +1,4 @@
-> **English | [简体中文](./README_cn.md)**
+> **English | [简体中文](./README_cn.md)** · **Docker Hub: [`giantsriker/luminoxe`](https://hub.docker.com/r/giantsriker/luminoxe)**
 
 # LumiNoxe
 
@@ -65,6 +65,11 @@ curl -fsSL https://raw.githubusercontent.com/giantstriker/LumiNoxe/main/install-
 | `--dir <PATH>` | `/opt/luminoxe-server` | Server install directory |
 | `--mirror <PREFIX>` | None | Optional GitHub download mirror prefix |
 | `--upgrade` | Off | Update code & rebuild container while preserving `.env` |
+
+Or pull the prebuilt multi-arch (`amd64` + `arm64`) image directly from **[Docker Hub (`giantsriker/luminoxe`)](https://hub.docker.com/r/giantsriker/luminoxe)**:
+```bash
+docker pull giantsriker/luminoxe:latest
+```
 
 Or deploy manually from `server/`:
 ```bash
