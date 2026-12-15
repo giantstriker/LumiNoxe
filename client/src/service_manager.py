@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable, Optional
 from xml.sax.saxutils import escape as _xml_escape
 
-from .config_store import ClientConfig
+from .config_store import ClientConfig, app_base_dir
 
 CREATE_NO_WINDOW = 0x08000000
 AUTOSTART_REG_NAME = "LumiNoxeClient"
@@ -987,7 +987,22 @@ def is_web_firewall_rule_ok(cfg: ClientConfig) -> bool:
         return False
     has_allow = ("allow" in low) or ("允许" in low)
     has_enabled = ("yes" in low) or ("是" in low)
-    return has_allow and has_enabled
+    if not (has_allow and has_enabled):
+        return False
+
+    # Also ensure the LAN Local Sunshine Bridge port (web_port + 1) is allowed inbound
+    lan_port = str(int(cfg.web_port) + 1)
+    cp2 = run_hidden(
+        ["netsh", "advfirewall", "firewall", "show", "rule", "name=LumiNoxe Local API", "verbose"],
+        timeout=6,
+    )
+    out2 = (cp2.stdout or "") + "\n" + (cp2.stderr or "")
+    if cp2.returncode != 0 or not out2.strip():
+        return False
+    low2 = out2.lower()
+    if lan_port not in low2 or "block" in low2 or "阻止" in low2:
+        return False
+    return (("allow" in low2) or ("允许" in low2)) and (("yes" in low2) or ("是" in low2))
 
 
 def ensure_web_firewall_rule(
@@ -1023,8 +1038,24 @@ def ensure_web_firewall_rule(
             ],
             timeout=8,
         )
+        # Also allow LAN Local Sunshine Bridge port (web_port + 1) on Private/Domain/Public
+        lan_api_port = int(cfg.web_port) + 1
+        run_hidden(["netsh", "advfirewall", "firewall", "delete", "rule", "name=LumiNoxe Local API"], timeout=6)
+        run_hidden(
+            [
+                "netsh", "advfirewall", "firewall", "add", "rule",
+                "name=LumiNoxe Local API",
+                "dir=in",
+                "action=allow",
+                "protocol=TCP",
+                f"localport={lan_api_port}",
+                "enable=yes",
+                "profile=any",
+            ],
+            timeout=8,
+        )
         if cp.returncode == 0 or is_web_firewall_rule_ok(cfg):
-            log("已自动添加 Windows 防火墙入站放行规则 (web-server.exe)，支持局域网与 P2P 直连。")
+            log("已自动添加 Windows 防火墙入站放行规则 (web-server.exe + 局域网联动桥)，支持局域网与 P2P 直连。")
             return True
         err_out = ((cp.stdout or "") + " " + (cp.stderr or "")).strip()
         log(f"[警告] 添加 Windows 防火墙规则失败 (rc={cp.returncode}): {err_out[:120]}")
@@ -1034,10 +1065,14 @@ def ensure_web_firewall_rule(
         return False
 
     log("检测到 Windows 防火墙尚未放行 web-server.exe，正在请求管理员权限添加放行规则（用于局域网/P2P 直连）...")
+    lan_api_port = int(cfg.web_port) + 1
     cmd_args = (
         f'/c netsh advfirewall firewall delete rule name="{FW_RULE_WEB_NAME}" >nul 2>&1 & '
         f'netsh advfirewall firewall add rule name="{FW_RULE_WEB_NAME}" '
-        f'dir=in action=allow program="{exe_str}" enable=yes profile=any'
+        f'dir=in action=allow program="{exe_str}" enable=yes profile=any & '
+        f'netsh advfirewall firewall delete rule name="LumiNoxe Local API" >nul 2>&1 & '
+        f'netsh advfirewall firewall add rule name="LumiNoxe Local API" '
+        f'dir=in action=allow protocol=TCP localport={lan_api_port} enable=yes profile=any'
     )
     try:
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", cmd_args, None, 0)

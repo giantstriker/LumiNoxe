@@ -472,7 +472,13 @@ async function copyIt() {{
 </html>"""
 
 
-def render_portal(title: str, user: dict[str, Any], nodes: list[dict[str, Any]], lang: str = "zh-CN") -> str:
+def render_portal(
+    title: str,
+    user: dict[str, Any],
+    nodes: list[dict[str, Any]],
+    lang: str = "zh-CN",
+    self_node_id: str = "",
+) -> str:
     safe_title = html.escape(_effective_title(title, lang))
     uname = html.escape(user["username"])
     is_admin = user.get("role") == "admin"
@@ -496,15 +502,44 @@ def render_portal(title: str, user: dict[str, Any], nodes: list[dict[str, Any]],
         lan_url = html.escape(n.get("lan_url") or "")
         lan_ip = html.escape(n.get("lan_ip") or "")
         same_lan = "1" if n.get("same_lan_hint") else "0"
-        enter_btn = (
-            f'<a class="btn-enter" href="{href}" data-lan-url="{lan_url}" data-lan-ip="{lan_ip}" data-same-lan="{same_lan}">{html.escape(tr(lang, "portal_enter"))}</a>'
-            if online
-            else f'<a class="btn-enter disabled" href="{href}">{html.escape(tr(lang, "portal_dev_offline"))}</a>'
+        bridge_port = int(n.get("bridge_port") or 0)
+        is_self = bool(self_node_id and self_node_id == n["node_id"])
+        cver = str(n.get("client_version") or "").strip()
+        orev = int(n.get("overlay_rev") or 0)
+        if online:
+            if cver:
+                ver_txt = f"v{html.escape(cver)}" + (f" · r{orev}" if orev > 0 else "")
+                ver_badge = f'<span class="ver-pill">{ver_txt}</span>'
+            else:
+                ver_badge = f'<span class="ver-pill legacy">{html.escape(tr(lang, "portal_ver_legacy"))}</span>'
+        else:
+            ver_badge = ""
+        self_badge = (
+            f'<span class="self-pill">{html.escape(tr(lang, "portal_self_badge"))}</span>'
+            if is_self
+            else ""
         )
+        if is_self:
+            card_cls = f"{card_cls} self-host"
+            enter_btn = (
+                f'<span class="btn-enter disabled self-blocked" title="{html.escape(tr(lang, "portal_self_title"))}">'
+                f'{html.escape(tr(lang, "portal_self_blocked"))}</span>'
+            )
+        elif online:
+            enter_btn = (
+                f'<a class="btn-enter" href="{href}">{html.escape(tr(lang, "portal_enter"))}</a>'
+                f'<a class="btn-lan" href="{lan_url}" data-lan-url="{lan_url}" data-lan-ip="{lan_ip}" data-same-lan="{same_lan}" target="_blank" rel="noopener">{html.escape(tr(lang, "portal_enter_lan"))}</a>'
+            )
+        else:
+            enter_btn = f'<a class="btn-enter disabled" href="{href}">{html.escape(tr(lang, "portal_dev_offline"))}</a>'
         cards_html.append(f"""
-        <div class="{card_cls}">
+        <div class="{card_cls}" data-node-id="{nid}" data-bridge-port="{bridge_port}">
           <div class="card-top">
-            <span class="dot {badge_cls}">● {badge_txt}</span>
+            <div class="card-badges" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="dot {badge_cls}">● {badge_txt}</span>
+              {ver_badge}
+              {self_badge}
+            </div>
             <button class="btn-del" type="button" title="{html.escape(tr(lang, "portal_remove_title"))}" data-id="{nid}" data-name="{name}" onclick="delNode(this)">{html.escape(tr(lang, "portal_remove"))}</button>
           </div>
           <div class="name">{name}</div>
@@ -532,6 +567,9 @@ def render_portal(title: str, user: dict[str, Any], nodes: list[dict[str, Any]],
             "copyNewTok": tr(lang, "js_copy_new_tok"),
             "delNodeConfirm": tr(lang, "js_del_node_confirm"),
             "delFail": tr(lang, "js_del_fail"),
+            "selfBadge": tr(lang, "portal_self_badge"),
+            "selfBlocked": tr(lang, "portal_self_blocked"),
+            "selfTitle": tr(lang, "portal_self_title"),
         },
         ensure_ascii=False,
     )
@@ -589,17 +627,41 @@ def render_portal(title: str, user: dict[str, Any], nodes: list[dict[str, Any]],
   .dot {{ font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; }}
   .dot.on {{ background: rgba(34,197,94,.16); color: #86efac; }}
   .dot.off {{ background: rgba(148,163,184,.14); color: #94a3b8; }}
+  .ver-pill {{
+    font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+    background: rgba(56,189,248,.14); border: 1px solid rgba(56,189,248,.32);
+    color: #7dd3fc; font-family: ui-monospace, Consolas, monospace;
+  }}
+  .ver-pill.legacy {{
+    background: rgba(245,158,11,.14); border-color: rgba(245,158,11,.32); color: #fcd34d;
+  }}
+  .self-pill {{
+    font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+    background: rgba(239,68,68,.16); border: 1px solid rgba(239,68,68,.42); color: #fca5a5;
+  }}
+  .card.self-host {{ border-color: rgba(239,68,68,.45); }}
+  .btn-enter.self-blocked {{ cursor: not-allowed; background: #2a1820; border: 1px solid #7f1d1d; color: #fca5a5; }}
+  .card.self-host .btn-lan {{ display: none !important; }}
   .btn-del {{ background: transparent; border: 0; color: #64748b; cursor: pointer; font-size: 12px; padding: 2px 6px; }}
   .btn-del:hover {{ color: #f87171; }}
   .name {{ font-size: 19px; font-weight: 700; margin-top: 4px; word-break: break-word; }}
   .meta {{ font-size: 12px; color: #8da2c0; }}
-  .card-actions {{ margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }}
+  .card-actions {{ margin-top: 10px; display: flex; flex-direction: row; align-items: stretch; gap: 8px; }}
   .btn-enter {{
-    display: block; text-align: center; padding: 10px; border-radius: 10px;
+    flex: 1 1 auto; display: flex; align-items: center; justify-content: center;
+    text-align: center; padding: 10px 12px; border-radius: 10px;
     background: #2563eb; color: #fff; text-decoration: none; font-weight: 600; font-size: 14px;
   }}
   .btn-enter:hover {{ background: #1d4ed8; }}
   .btn-enter.disabled {{ background: #1e2d48; color: #94a3b8; }}
+  .btn-lan {{
+    display: none; flex: 0 0 auto; align-items: center; justify-content: center;
+    text-align: center; padding: 7px 11px; border-radius: 10px;
+    background: #172744; border: 1px solid #35588c; color: #93c5fd;
+    text-decoration: none; font-weight: 600; font-size: 12px; white-space: nowrap;
+  }}
+  .btn-lan.show {{ display: inline-flex; }}
+  .btn-lan:hover {{ background: #1e355c; border-color: #60a5fa; color: #e0f2fe; }}
   .empty {{
     text-align: center; padding: 52px 20px; background: #111c32;
     border: 1px dashed #2b436b; border-radius: 16px;
@@ -681,7 +743,7 @@ async function delNode(btn) {{
 // 2. If browser exposes local private IPv4, /24 subnet MUST ALSO match (AND, not OR).
 // 3. Perform a real reachability ping probe to lanUrl before showing "· LAN" (rejects unreachable/AP-isolated hosts).
 (function initLanAutoSwitch() {{
-  const btns = Array.from(document.querySelectorAll('a.btn-enter[data-lan-url]')).filter(b => b.dataset.lanUrl);
+  const btns = Array.from(document.querySelectorAll('a.btn-lan[data-lan-url]')).filter(b => b.dataset.lanUrl);
   if (!btns.length) return;
   function same24(ipA, ipB) {{
     if (!ipA || !ipB) return false;
@@ -706,6 +768,8 @@ async function delNode(btn) {{
   }}
   async function applyLan(viewerLanIps) {{
     for (const btn of btns) {{
+      const card = btn.closest('.card');
+      if (card && card.classList.contains('self-host')) continue;
       const lanIp = btn.dataset.lanIp || '';
       const lanUrl = btn.dataset.lanUrl || '';
       // Gate 1: Server must confirm same public IP / same router (NEVER match two different LANs that both use 192.168.1.x!)
@@ -715,14 +779,9 @@ async function delNode(btn) {{
       // Gate 3: Active reachability ping check
       const pingRes = await pingLanUrl(lanUrl);
       if (pingRes === 'unreachable') continue;
-      btn.href = lanUrl;
-      btn.target = '_blank';
-      btn.rel = 'noopener';
-      if (!btn.dataset.lanTagged) {{
-        btn.dataset.lanTagged = '1';
-        btn.title = lanUrl;
-        btn.textContent = btn.textContent + ' · LAN';
-      }}
+      btn.href = lanUrl + (lanUrl.indexOf('?') === -1 ? '?' : '&') + 'lp_portal=' + encodeURIComponent(location.origin);
+      btn.title = lanUrl;
+      btn.classList.add('show');
     }}
   }}
   let done = false;
@@ -735,7 +794,7 @@ async function delNode(btn) {{
       pc.createDataChannel('lan');
       pc.onicecandidate = (ev) => {{
         if (!ev || !ev.candidate || !ev.candidate.candidate) {{ finish(); try {{ pc.close(); }} catch(_e) {{}} return; }}
-        const m = ev.candidate.candidate.match(/\b((?:192\.168|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3})\b/);
+        const m = ev.candidate.candidate.match(/\\b((?:192\\.168|10\\.\\d{{1,3}}|172\\.(?:1[6-9]|2\\d|3[01]))\\.\\d{{1,3}}\\.\\d{{1,3}})\\b/);
         if (m && !ips.includes(m[1])) ips.push(m[1]);
       }};
       pc.createOffer().then(o => pc.setLocalDescription(o)).catch(finish);
@@ -746,6 +805,72 @@ async function delNode(btn) {{
   }} catch (_e) {{
     finish();
   }}
+}})();
+
+// Detect local LumiNoxeClient via loopback beacon -> cryptographically bind HttpOnly self-node cookie on Hub
+// and disable self-streaming buttons (both Remote & LAN) on this host's own card.
+(function initSelfHostGuard() {{
+  const cards = Array.from(document.querySelectorAll('.card[data-node-id]'));
+  if (!cards.length) return;
+  const ports = new Set([47999]);
+  for (const c of cards) {{
+    const bp = parseInt(c.dataset.bridgePort || '0', 10);
+    if (bp > 0 && bp <= 65535) ports.add(bp);
+  }}
+  async function probePort(p) {{
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const tid = ctrl ? setTimeout(() => ctrl.abort(), 600) : null;
+    try {{
+      const r = await fetch('http://127.0.0.1:' + p + '/lp-api/self-identity', {{
+        mode: 'cors', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined
+      }});
+      if (tid) clearTimeout(tid);
+      if (!r.ok) return null;
+      const d = await r.json();
+      if (d && d.ok && d.is_same_host && d.node_id) return d;
+    }} catch (_e) {{
+      if (tid) clearTimeout(tid);
+    }}
+    return null;
+  }}
+  function lockCard(nodeId) {{
+    for (const c of cards) {{
+      if (c.dataset.nodeId !== nodeId) continue;
+      c.classList.add('self-host');
+      const badges = c.querySelector('.card-badges');
+      if (badges && !badges.querySelector('.self-pill')) {{
+        const sp = document.createElement('span');
+        sp.className = 'self-pill';
+        sp.textContent = L.selfBadge;
+        badges.appendChild(sp);
+      }}
+      const act = c.querySelector('.card-actions');
+      if (act) {{
+        act.textContent = '';
+        const span = document.createElement('span');
+        span.className = 'btn-enter disabled self-blocked';
+        span.title = L.selfTitle;
+        span.textContent = L.selfBlocked;
+        act.appendChild(span);
+      }}
+    }}
+  }}
+  Promise.all(Array.from(ports).map(probePort)).then((results) => {{
+    const hit = results.find(Boolean);
+    if (!hit) return;
+    lockCard(hit.node_id);
+    if (hit.self_proof && hit.bucket) {{
+      fetch('/lp-api/self-guard/bind', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify({{
+          node_id: hit.node_id,
+          self_proof: hit.self_proof,
+          bucket: hit.bucket,
+        }}),
+      }}).catch(() => {{}});
+    }}
+  }});
 }})();
 </script>
 {LANG_SWITCHER_JS}

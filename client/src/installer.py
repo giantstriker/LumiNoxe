@@ -296,14 +296,25 @@ def install_moonlight(
     ws["first_login_create_admin"] = True
     ws["first_login_assign_global_hosts"] = True
 
+    j.setdefault("webrtc", {})["include_loopback_candidates"] = False
     if b.turn_host:
-        ice = [{"urls": [f"stun:{b.turn_host}:{int(b.turn_port)}"], "username": "", "credential": ""}]
+        ice = [
+            {
+                "urls": [
+                    f"stun:{b.turn_host}:{int(b.turn_port)}",
+                    "stun:stun.miwifi.com:3478",
+                    "stun:stun.cloudflare.com:3478",
+                    "stun:stun.l.google.com:19302",
+                ],
+                "username": "",
+                "credential": "",
+            }
+        ]
         if b.turn_user and b.turn_pass:
             ice.append(
                 {
                     "urls": [
                         f"turn:{b.turn_host}:{int(b.turn_port)}?transport=udp",
-                        f"turn:{b.turn_host}:{int(b.turn_port)}?transport=tcp",
                     ],
                     "username": b.turn_user,
                     "credential": b.turn_pass,
@@ -326,45 +337,19 @@ def install_moonlight(
 
 
 def _embed_web_overlays(web_dir: Path, log: Callable[[str], None]) -> None:
-    """Copy LumiNoxe qos_defaults.js, stats_hud.js & touch_controls.js into moonlight-web/static/lp-overlay and patch index.html + stream.html."""
+    """Install modular LumiNoxe web_overlay bundle (manifest.json + modules) into moonlight-web/static/lp-overlay and patch index.html + stream.html."""
+    from . import __version__
+    from .overlay_bundle import seed_overlay_from_assets
+
     static_dir = web_dir / "static"
     stream_html = static_dir / "stream.html"
-    index_html = static_dir / "index.html"
     src_dir = resource_path("assets/web_overlay")
     if not stream_html.exists() or not src_dir.is_dir():
         return
     try:
-        out_dir = static_dir / "lp-overlay"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        for fname in ("qos_defaults.js", "stats_hud.js", "touch_controls.js"):
-            src = src_dir / fname
-            if src.exists():
-                shutil.copy2(src, out_dir / fname)
+        rev = seed_overlay_from_assets(static_dir, src_dir, client_version=__version__, log=log)
 
-        import re
-        tag_re = r'<script\s+src="\./lp-overlay/(?:qos_defaults|stats_hud|touch_controls)\.js(?:\?[^"]*)?"\s*></script>'
-
-        if index_html.exists():
-            idx_txt = index_html.read_text(encoding="utf-8", errors="ignore")
-            idx_txt = re.sub(tag_re, "", idx_txt)
-            idx_tag = '<script src="./lp-overlay/qos_defaults.js?v=30"></script>'
-            idx_txt = idx_txt.replace("</head>", idx_tag + "</head>", 1) if "</head>" in idx_txt else (idx_tag + idx_txt)
-            index_html.write_text(idx_txt, encoding="utf-8")
-
-        html_txt = stream_html.read_text(encoding="utf-8", errors="ignore")
-        html_txt = re.sub(tag_re, "", html_txt)
-        tags = (
-            '<script src="./lp-overlay/qos_defaults.js?v=30"></script>'
-            '<script src="./lp-overlay/stats_hud.js?v=30"></script>'
-            '<script src="./lp-overlay/touch_controls.js?v=30"></script>'
-        )
-        if "</head>" in html_txt:
-            html_txt = html_txt.replace("</head>", tags + "</head>", 1)
-        else:
-            html_txt = tags + html_txt
-        stream_html.write_text(html_txt, encoding="utf-8")
-
-        # Patch & verify upstream moonlight-web v3.0.2 WSS black-screen bugs in stream.js & 478.js
+        # Patch & verify upstream moonlight-web v3.0.2 WSS black-screen + Trickle ICE + gamepad auto-type bugs in stream.js & 478.js
         for js_name in ("stream.js", "478.js"):
             jp = static_dir / js_name
             if jp.exists():
@@ -374,7 +359,7 @@ def _embed_web_overlays(web_dir: Path, log: Callable[[str], None]) -> None:
                     log(f"[警告] {js_name} 补丁未完全命中: {', '.join(missing)}")
                 if patched_jt != jt:
                     jp.write_text(patched_jt, encoding="utf-8")
-        log("已将默认 443 WSS 伪装引导、精简 Stats 浮窗与移动端虚拟悬浮按键内嵌到本机 moonlight-web。")
+        log(f"已将 LumiNoxe v{__version__} 前端模块包（r{rev}）内嵌到本机 moonlight-web。")
     except Exception as exc:
         log(f"[警告] 内嵌前端悬浮控件失败: {exc}")
 
@@ -428,11 +413,53 @@ MOONLIGHT_JS_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] =
     ),
 )
 
+MOONLIGHT_STREAM_ICE_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "trickle_ice_flush_on_answer",
+        (
+            (
+                'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp})}',
+                'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp}),this.sendIceCandidates()}',
+            ),
+        ),
+    ),
+    (
+        "trickle_ice_fast_splice",
+        (
+            (
+                'onIceCandidate(e){var t;if(!e.candidate)return void(null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"));const n=e.candidate.toJSON().candidate;n&&this.pendingIceCandidates.push(n)}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;this.iceCandidateSendTimer=null,null!=this.iceCandidateSendTimer&&ys().clearTimeout(this.iceCandidateSendTimer);for(const t of this.pendingIceCandidates)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);if(this.location&&this.pendingIceCandidates.length>0){const e=this.pendingIceCandidates.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:e,response:"ignore"}),this.pendingIceCandidates=[]}"complete"!=this.peer.iceGatheringState&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,2e3))})}',
+                'onIceCandidate(e){var t;if(!e.candidate)return null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"),void(this.location&&this.pendingIceCandidates.length>0&&this.sendIceCandidates());const n=e.candidate.toJSON().candidate;n&&(this.pendingIceCandidates.push(n),this.location&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30)))}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;if(null!=this.iceCandidateSendTimer&&(ys().clearTimeout(this.iceCandidateSendTimer),this.iceCandidateSendTimer=null),this._iceSending)return;if(this.location&&this.pendingIceCandidates.length>0){this._iceSending=!0;const n=this.pendingIceCandidates.splice(0);for(const t of n)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);try{const t=n.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:t,response:"ignore"}),this._iceRetry=0}catch(t){this.pendingIceCandidates.unshift(...n),this._iceRetry=(this._iceRetry||0)+1,this._iceRetry<=5&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,300*this._iceRetry))}finally{this._iceSending=!1}this.location&&this.pendingIceCandidates.length>0&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}else!this.location&&"complete"!=this.peer.iceGatheringState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,150))})}',
+            ),
+        ),
+    ),
+    (
+        "stream_input_bridge",
+        (
+            (
+                "setControlStream(e){this.raiseAllKeys(),this.controlStream=e}",
+                "setControlStream(e){this.raiseAllKeys(),this.controlStream=e,window.__LP_STREAM_BRIDGE__={input:this,Ko,Mo,Co,Lo,Oo}}",
+            ),
+        ),
+    ),
+    (
+        "gamepad_auto_type",
+        (
+            (
+                'sendControllerAdd(e,t,n){this.controlStream?this.controlStream.send(new Mo.ControllerConnect({controllerNumber:e,ty:Co.Unknown,capabilities:n,supportedButtons:t})):d("Wait for the stream to start before adding a controller","error")}',
+                'sendControllerAdd(e,t,n){if(!this.controlStream)return void d("Wait for the stream to start before adding a controller","error");let r=Co.Unknown,o=n;try{const i=this.gamepads&&this.gamepads[e],s=i&&navigator.getGamepads?navigator.getGamepads()[i.gamepadIndex]:null,a=(s&&s.id?s.id:"").toLowerCase();a.includes("054c")||a.includes("dualsense")||a.includes("dualshock")||a.includes("wireless controller")||a.includes("playstation")?(r=Co.PlayStation,o=Object.assign({},n,{analogTriggers:!0,touchpad:!0,gyro:!0,accel:!0})):a.includes("057e")||a.includes("pro controller")||a.includes("joy-con")||a.includes("nintendo")?(r=Co.Nintendo,o=Object.assign({},n,{gyro:!0,accel:!0})):(a.includes("045e")||a.includes("xbox")||a.includes("xinput"))&&(r=Co.Xbox,o=Object.assign({},n,{analogTriggers:!0}))}catch(e){}this.controlStream.send(new Mo.ControllerConnect({controllerNumber:e,ty:r,capabilities:o,supportedButtons:t}))}',
+            ),
+        ),
+    ),
+)
+
 
 def patch_moonlight_js_checked(js_txt: str, js_name: str = "", strict: bool = False) -> tuple[str, list[str]]:
-    """Apply all 4 WSS black-screen patch groups and verify every group matched."""
+    """Apply WSS black-screen + Trickle ICE patch groups and verify every applicable group matched."""
     missing: list[str] = []
-    for group_name, variants in MOONLIGHT_JS_PATCH_GROUPS:
+    groups = list(MOONLIGHT_JS_PATCH_GROUPS)
+    if js_name.endswith("stream.js") or "sendIceCandidates()" in js_txt:
+        groups.extend(MOONLIGHT_STREAM_ICE_PATCH_GROUPS)
+    for group_name, variants in groups:
         matched = False
         for old, new in variants:
             if js_txt.count(old) > 0:

@@ -61,6 +61,21 @@
 
   const origGetGamepads = navigator.getGamepads ? navigator.getGamepads.bind(navigator) : null;
 
+  function hasRealPhysicalGamepad() {
+    if (!origGetGamepads) return false;
+    try {
+      const nativePads = origGetGamepads() || [];
+      for (let i = 0; i < nativePads.length; i++) {
+        const p = nativePads[i];
+        if (p && p.connected && !(p.id && p.id.indexOf("LumiNoxe Virtual Controller") >= 0)) {
+          return true;
+        }
+      }
+    } catch (_e) {}
+    return false;
+  }
+  window.__LP_HAS_REAL_GAMEPAD__ = hasRealPhysicalGamepad;
+
   function pickFreeGamepadSlot() {
     if (!origGetGamepads) return 0;
     try {
@@ -87,6 +102,10 @@
   }
 
   function ensureVirtualGamepadConnected() {
+    if (hasRealPhysicalGamepad()) {
+      disconnectVirtualGamepad();
+      return;
+    }
     if (vgpConnected) return;
     vgpSlot = pickFreeGamepadSlot();
     vgpConnected = true;
@@ -148,6 +167,41 @@
         if (vgpConnected && !arr[vgpSlot]) {
           arr[vgpSlot] = buildVirtualGamepadObj(true);
         }
+        // Seamlessly mix gyro-to-stick (Left/Right Stick emulation) onto the active gamepad without overriding buttons/physical sticks
+        const gs = window.__LP_GYRO_STICK__;
+        if (gs && (gs.target === "rstick" || gs.target === "lstick") && (performance.now() - gs.ts) < 150) {
+          let targetIdx = -1;
+          for (let i = 0; i < arr.length; i++) {
+            if (arr[i] && arr[i].connected) {
+              targetIdx = i;
+              break;
+            }
+          }
+          if (targetIdx < 0) {
+            if (!vgpConnected) ensureVirtualGamepadConnected();
+            targetIdx = vgpSlot;
+            arr[targetIdx] = buildVirtualGamepadObj(true);
+          }
+          const origPad = arr[targetIdx];
+          if (origPad) {
+            const axes = Array.from(origPad.axes || [0, 0, 0, 0]);
+            while (axes.length < 4) axes.push(0);
+            const axIdx = gs.target === "lstick" ? 0 : 2;
+            axes[axIdx] = Math.max(-1, Math.min(1, axes[axIdx] + (Number(gs.x) || 0)));
+            axes[axIdx + 1] = Math.max(-1, Math.min(1, axes[axIdx + 1] + (Number(gs.y) || 0)));
+            arr[targetIdx] = {
+              id: origPad.id,
+              index: origPad.index,
+              connected: origPad.connected,
+              mapping: origPad.mapping || "standard",
+              axes,
+              buttons: origPad.buttons,
+              timestamp: performance.now(),
+              hapticActuators: origPad.hapticActuators,
+              vibrationActuator: origPad.vibrationActuator,
+            };
+          }
+        }
         return arr;
       };
       Object.defineProperty(navigator, "getGamepads", {
@@ -175,6 +229,10 @@
       // 1st-level sidebar (pure Simplified Chinese)
       sb_vkeys: "悬浮按键",
       sb_lock: "锁定鼠标",
+      sb_gameMode: "游戏模式",
+      gm_on_toast: "🎮 游戏模式已开启：本机与被控端已禁用输入法，全部识别为键盘信号",
+      gm_off_toast: "🎮 游戏模式已关闭：已恢复正常输入法",
+      sb_hideCursor: "隐藏本地鼠标",
       sb_kbd: "虚拟键盘",
       sb_fs: "全屏",
       sb_stats: "性能浮窗",
@@ -346,6 +404,10 @@
     "zh-TW": {
       sb_vkeys: "懸浮按鍵",
       sb_lock: "鎖定滑鼠",
+      sb_gameMode: "遊戲模式",
+      gm_on_toast: "🎮 遊戲模式已開啟：本機與被控端已停用輸入法，全部識別為鍵盤訊號",
+      gm_off_toast: "🎮 遊戲模式已關閉：已恢復正常輸入法",
+      sb_hideCursor: "隱藏本地滑鼠",
       sb_kbd: "虛擬鍵盤",
       sb_fs: "全螢幕",
       sb_stats: "效能浮窗",
@@ -513,6 +575,10 @@
     en: {
       sb_vkeys: "Virtual Keys",
       sb_lock: "Lock Mouse",
+      sb_gameMode: "Game Mode",
+      gm_on_toast: "🎮 Game Mode ON: IME disabled on both local & remote PC (raw keyboard)",
+      gm_off_toast: "🎮 Game Mode OFF: normal IME restored",
+      sb_hideCursor: "Hide Cursor",
       sb_kbd: "Keyboard",
       sb_fs: "Fullscreen",
       sb_stats: "Stats",
@@ -680,6 +746,10 @@
     ja: {
       sb_vkeys: "仮想キー",
       sb_lock: "マウス固定",
+      sb_gameMode: "ゲームモード",
+      gm_on_toast: "🎮 ゲームモードON：ローカル・リモート双方のIMEを無効化し生キーボード入力に切替",
+      gm_off_toast: "🎮 ゲームモードOFF：通常IMEに復帰しました",
+      sb_hideCursor: "カーソル非表示",
       sb_kbd: "仮想キーボード",
       sb_fs: "全画面",
       sb_stats: "性能表示",
@@ -1002,6 +1072,8 @@
         if (!raw.vkDock) raw.vkDock = "bottom";
         if (typeof raw.afkIdleSec !== "number") raw.afkIdleSec = 120;
         if (typeof raw.afkBgSaver !== "boolean") raw.afkBgSaver = true;
+        if (typeof raw.hideLocalCursor !== "boolean") raw.hideLocalCursor = true;
+        if (typeof raw.gameMode !== "boolean") raw.gameMode = false;
         return raw;
       }
       // Migrate preferences from v3 while refreshing fps/gacha/desk presets to remove any stale toggle locks
@@ -1029,6 +1101,8 @@
       ball: { x: 94, y: 12 },
       vkFull: true,
       vkOpacity: 0.92,
+      hideLocalCursor: true,
+      gameMode: false,
       vkDock: "bottom",
       gamepadType: "xbox",
       afkIdleSec: 120,
@@ -1143,7 +1217,7 @@
   let lastStreamPt = null;
   function isOverlayUiTarget(target) {
     if (!target || typeof target.closest !== "function") return false;
-    return Boolean(target.closest("#lp-tc-layer, #lp-tc-ball, #lp-gp-pop, #lp-gp-backdrop, #lp-tc-menu, #lp-tc-backdrop, #lp-tc-editbar, #lp-tc-drawer, #lp-vkbd, #lp-bg-card, #sidebar-root"));
+    return Boolean(target.closest("#lp-tc-layer, #lp-tc-ball, #lp-gp-pop, #lp-gp-backdrop, #lp-tc-menu, #lp-tc-backdrop, #lp-tc-editbar, #lp-tc-drawer, #lp-vkbd, #lp-bg-card, #sidebar-root, #lp-sidebar-handle, #lp-stream-gate-overlay, #lp-kicked-overlay"));
   }
   function recordStreamPoint(x, y) {
     if (Number.isFinite(x) && Number.isFinite(y)) lastStreamPt = { x, y };
@@ -2241,6 +2315,7 @@
       releaseAllVkbdKeys();
       vkbd.classList.remove("open");
     }
+    if (window.LumiNoxePlugins) window.LumiNoxePlugins.syncUiCursor();
   }
 
   // ==================== 9. Floating Overlay Rendering & Interaction ====================
@@ -2429,6 +2504,7 @@
       gpPop.classList.remove("open");
       ball.classList.remove("lp-open");
     }
+    if (window.LumiNoxePlugins) window.LumiNoxePlugins.syncUiCursor();
   }
 
   function renderOverlay() {
@@ -2441,7 +2517,14 @@
     renderBall();
 
     const hasPad = hasGamepadControls();
-    if (!editMode && state.visible && hasPad) {
+    const realPad = hasRealPhysicalGamepad();
+    if (realPad) {
+      disconnectVirtualGamepad();
+      if (!editMode && hasPad) {
+        layer.style.display = "none";
+        return;
+      }
+    } else if (!editMode && state.visible && hasPad) {
       ensureVirtualGamepadConnected();
     } else if (!hasPad || !state.visible) {
       disconnectVirtualGamepad();
@@ -2983,6 +3066,12 @@
     if (afkMenu) afkMenu.classList.remove("open");
     if (modeMenu) modeMenu.classList.remove("open");
     if (backdrop) backdrop.classList.remove("open");
+    if (window.__LP_GYRO__ && typeof window.__LP_GYRO__.toggleMenu === "function") {
+      window.__LP_GYRO__.toggleMenu(false);
+    }
+    if (window.LumiNoxePlugins && typeof window.LumiNoxePlugins.syncUiCursor === "function") {
+      window.LumiNoxePlugins.syncUiCursor();
+    }
   }
 
   function toggleMenu(force) {
@@ -2996,6 +3085,9 @@
       renderMenu();
       backdrop.classList.add("open");
       menu.classList.add("open");
+    }
+    if (window.LumiNoxePlugins && typeof window.LumiNoxePlugins.syncUiCursor === "function") {
+      window.LumiNoxePlugins.syncUiCursor();
     }
   }
 
@@ -3049,6 +3141,7 @@
       backdrop.classList.add("open");
       afkMenu.classList.add("open");
     }
+    if (window.LumiNoxePlugins) window.LumiNoxePlugins.syncUiCursor();
   }
 
   function getCurrentStreamMode() {
@@ -3142,10 +3235,13 @@
       backdrop.classList.add("open");
       modeMenu.classList.add("open");
     }
+    if (window.LumiNoxePlugins) window.LumiNoxePlugins.syncUiCursor();
   }
 
   function setEditMode(on) {
     editMode = on;
+    if (document.body) document.body.classList.toggle("lp-edit-mode", Boolean(on));
+    if (window.LumiNoxePlugins) window.LumiNoxePlugins.syncUiCursor();
     selectedId = null;
     releaseAllSynthetic();
     if (on) {
@@ -3214,173 +3310,109 @@
   };
 
   function enhanceSidebar() {
-    const btns = document.querySelectorAll("#sidebar-parent button, .sidebar-stream button");
-    for (const b of btns) {
-      if (b.dataset.lpDone || b.dataset.lpCustom) continue;
-      const txt = (b.innerText || b.textContent || "").trim().toLowerCase();
-
-      // 1. Replace "Send Keycode" with our single clean "Virtual Keys" button (NO Edit button in 1st-level menu)
-      if (
-        txt.includes("keycode") || txt.includes("按键码") || txt.includes("按鍵碼") ||
-        txt.includes("キーコード") || txt.includes("código de tecla") || txt.includes("code clé") || txt.includes("키코드")
-      ) {
-        b.dataset.lpDone = "1";
-        b.style.display = "none";
-        if (b.parentNode && !b.parentNode.querySelector("[data-lp-open-btn]")) {
-          const openBtn = document.createElement("button");
-          openBtn.type = "button";
-          openBtn.dataset.lpOpenBtn = "1";
-          openBtn.dataset.lpCustom = "1";
-          openBtn.textContent = T.sb_vkeys;
-          openBtn.addEventListener("click", (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            closeMoonlightSidebar();
-            toggleMenu(true);
-          });
-          b.parentNode.insertBefore(openBtn, b);
-        }
-        continue;
-      }
-
-      // 2. Replace native "Keyboard" with our 104-key Virtual PC Keyboard (keep original hidden to summon phone IME from 2nd-level menu)
-      if (
-        txt === "keyboard" || txt === "键盘" || txt === "鍵盤" || txt === "teclado" ||
-        txt === "clavier" || txt === "키보드" || txt === "キーボード" ||
-        txt.includes("keyboard") || txt.includes("键盘") || txt.includes("鍵盤")
-      ) {
-        b.dataset.lpDone = "1";
-        b.dataset.lpNativeIme = "1";
-        nativeImeBtn = b;
-        b.style.display = "none";
-        if (b.parentNode && !b.parentNode.querySelector("[data-lp-vkbd-btn]")) {
-          const kbdBtn = document.createElement("button");
-          kbdBtn.type = "button";
-          kbdBtn.dataset.lpVkbdBtn = "1";
-          kbdBtn.dataset.lpCustom = "1";
-          kbdBtn.textContent = T.sb_kbd;
-          kbdBtn.addEventListener("click", (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            closeMoonlightSidebar();
-            toggleVkbd();
-          });
-          b.parentNode.insertBefore(kbdBtn, b);
-        }
-        continue;
-      }
-
-      // 3. Translate remaining native 1st-level sidebar buttons cleanly to system language
-      if (txt.includes("lock mouse") || txt.includes("锁定鼠标") || txt.includes("鎖定滑鼠") || txt.includes("bloquear") || txt.includes("verrouiller") || txt.includes("마우스 잠금")) {
-        b.dataset.lpDone = "1";
-        b.textContent = T.sb_lock;
-      } else if (txt.includes("fullscreen") || txt.includes("全屏") || txt.includes("全螢幕") || txt.includes("pantalla completa") || txt.includes("plein écran") || txt.includes("전체 화면")) {
-        b.dataset.lpDone = "1";
-        b.textContent = T.sb_fs;
-      } else if (txt === "stats" || txt.includes("统计") || txt.includes("統計") || txt.includes("estadísticas") || txt.includes("statistiques") || txt.includes("통계")) {
-        b.dataset.lpDone = "1";
-        b.textContent = T.sb_stats;
-        if (b.parentNode && !b.parentNode.querySelector("[data-lp-afk-btn]")) {
-          const afkBtn = document.createElement("button");
-          afkBtn.type = "button";
-          afkBtn.dataset.lpAfkBtn = "1";
-          afkBtn.dataset.lpCustom = "1";
-          afkBtn.textContent = `🌙 ${T.sb_afk}`;
-          afkBtn.addEventListener("click", (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            closeMoonlightSidebar();
-            toggleAfkMenu(true);
-          });
-          b.parentNode.insertBefore(afkBtn, b.nextSibling);
-          syncAfkSidebarBtn();
-        }
-        if (b.parentNode && !b.parentNode.querySelector("[data-lp-mode-btn]")) {
-          const isLocalLan = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$)/i.test(location.hostname || "");
-          const modeBtn = document.createElement("button");
-          modeBtn.type = "button";
-          modeBtn.dataset.lpModeBtn = "1";
-          modeBtn.dataset.lpCustom = "1";
-          if (isLocalLan) {
-            const lanLabels = {
-              "zh-CN": "本地串流",
-              "zh-TW": "本地串流",
-              en: "Local Stream",
-              ja: "ローカル配信",
-            };
-            modeBtn.textContent = `🏠 ${lanLabels[LANG] || lanLabels.en}`;
-            modeBtn.disabled = true;
-            modeBtn.style.opacity = "0.78";
-            modeBtn.style.cursor = "default";
-          } else {
-            modeBtn.textContent = `⇄ ${T.sb_mode}`;
-            modeBtn.addEventListener("click", (e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              closeMoonlightSidebar();
-              toggleModeMenu(true);
-            });
-          }
-          const anchor = b.parentNode.querySelector("[data-lp-afk-btn]") || b;
-          b.parentNode.insertBefore(modeBtn, anchor.nextSibling);
-        }
-      } else if (txt === "exit" || txt.includes("退出") || txt.includes("salir") || txt.includes("quitter") || txt.includes("종료")) {
-        b.dataset.lpDone = "1";
-        b.textContent = T.sb_exit;
-        b.addEventListener("click", () => {
-          userExited = true;
-          try {
-            sessionStorage.removeItem(BG_HIDDEN_KEY);
-            sessionStorage.removeItem(BG_RESUME_KEY);
-          } catch (_e) {}
-        }, true);
-      }
-    }
-
-    // 4. Localize sidebar dropdown labels & options ("Mouse Mode", "Touch Mode", etc.)
+    // Core sidebar styling, legacy button hiding (Send Keycode / native Keyboard / Lock Mouse),
+    // dropdown localization, and version header are now owned by plugin_core.js.
+    // touch_controls only binds the hidden native IME button, exit cleanup hook, and its own 4 buttons.
     const sb = document.getElementById("sidebar-parent");
-    if (sb) {
-      sb.querySelectorAll("label").forEach((lbl) => {
-        if (lbl.dataset.lpDone) return;
-        const forId = lbl.getAttribute("for") || "";
-        const txt = (lbl.textContent || "").trim().toLowerCase();
-        if (forId === "mouseMode" || txt.includes("mouse mode") || txt.includes("鼠标模式") || txt.includes("滑鼠模式")) {
-          lbl.dataset.lpDone = "1";
-          lbl.textContent = T.sb_mouseMode;
-        } else if (forId === "touchMode" || txt.includes("touch mode") || txt.includes("触摸模式") || txt.includes("觸控模式")) {
-          lbl.dataset.lpDone = "1";
-          lbl.textContent = T.sb_touchMode;
-        }
-      });
-
-      sb.querySelectorAll("select option").forEach((opt) => {
-        if (opt.dataset.lpDone) return;
-        const mapped = SIDEBAR_OPT_LABELS[opt.value];
-        if (mapped) {
-          opt.dataset.lpDone = "1";
-          opt.textContent = mapped;
-        }
-      });
-
-      sb.querySelectorAll(".select-polyfill-list p, .select-polyfill-display").forEach((el) => {
-        const val = el.value;
-        if (val && SIDEBAR_OPT_LABELS[val] && el.textContent !== SIDEBAR_OPT_LABELS[val]) {
-          el.textContent = SIDEBAR_OPT_LABELS[val];
-        } else if (el.classList.contains("select-polyfill-display")) {
-          const low = (el.textContent || "").trim().toLowerCase();
-          const mapByText = {
-            "relative": T.sb_opt_relative, "相对模式": T.sb_opt_relative,
-            "follow": T.sb_opt_follow, "跟随模式": T.sb_opt_follow,
-            "local cursor": T.sb_opt_localCursor, "本地光标": T.sb_opt_localCursor,
-            "point and drag": T.sb_opt_pointAndDrag, "点击拖动": T.sb_opt_pointAndDrag,
-            "touch": T.sb_opt_touch, "触摸": T.sb_opt_touch,
-          };
-          if (mapByText[low] && el.textContent !== mapByText[low]) {
-            el.textContent = mapByText[low];
-          }
-        }
-      });
+    if (!sb) return;
+    if (!nativeImeBtn) {
+      nativeImeBtn = sb.querySelector("[data-lp-native-ime='1']");
     }
+    const exitBtn = sb.querySelector("[data-lp-native-exit='1']");
+    if (exitBtn && !exitBtn.dataset.lpTcExitBound) {
+      exitBtn.dataset.lpTcExitBound = "1";
+      exitBtn.addEventListener("click", () => {
+        userExited = true;
+        try {
+          sessionStorage.removeItem(BG_HIDDEN_KEY);
+          sessionStorage.removeItem(BG_RESUME_KEY);
+        } catch (_e) {}
+      }, true);
+    }
+  }
+
+  function registerTouchSidebarButtons() {
+    if (!window.LumiNoxePlugins || typeof window.LumiNoxePlugins.registerSidebarButton !== "function") return;
+    const isLocalLan = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$)/i.test(location.hostname || "");
+    const lanLabels = {
+      "zh-CN": "本地串流",
+      "zh-TW": "本地串流",
+      en: "Local Stream",
+      ja: "ローカル配信",
+    };
+    window.LumiNoxePlugins.registerSidebarButton({
+      id: "tc_vkeys",
+      pluginId: "touch_controls",
+      dataAttr: "data-lp-open-btn",
+      order: 10,
+      label: T.sb_vkeys,
+      onClick: () => {
+        closeMoonlightSidebar();
+        toggleMenu(true);
+      },
+    });
+    window.LumiNoxePlugins.registerSidebarButton({
+      id: "tc_vkbd",
+      pluginId: "touch_controls",
+      dataAttr: "data-lp-vkbd-btn",
+      order: 15,
+      label: T.sb_kbd,
+      onClick: () => {
+        closeMoonlightSidebar();
+        toggleVkbd();
+      },
+    });
+    window.LumiNoxePlugins.registerSidebarButton({
+      id: "tc_afk",
+      pluginId: "touch_controls",
+      dataAttr: "data-lp-afk-btn",
+      order: 40,
+      render: (btn) => {
+        const lbl = afkState.active ? `🌙 ${T.sb_afk} (${T.afk_on})` : `🌙 ${T.sb_afk}`;
+        if (btn.firstChild && btn.firstChild.nodeType === 3) {
+          if (btn.firstChild.nodeValue !== lbl) btn.firstChild.nodeValue = lbl;
+        } else {
+          btn.insertBefore(document.createTextNode(lbl), btn.firstChild);
+        }
+        btn.style.borderColor = afkState.active ? "rgba(251,191,36,0.75)" : "";
+        btn.style.background = afkState.active ? "rgba(245,158,11,0.22)" : "";
+      },
+      onClick: () => {
+        closeMoonlightSidebar();
+        toggleAfkMenu(true);
+      },
+    });
+    window.LumiNoxePlugins.registerSidebarButton({
+      id: "tc_mode",
+      pluginId: "touch_controls",
+      dataAttr: "data-lp-mode-btn",
+      order: 45,
+      render: (btn) => {
+        const lbl = isLocalLan ? `🏠 ${lanLabels[LANG] || lanLabels.en}` : `⇄ ${T.sb_mode}`;
+        if (btn.firstChild && btn.firstChild.nodeType === 3) {
+          if (btn.firstChild.nodeValue !== lbl) btn.firstChild.nodeValue = lbl;
+        } else {
+          btn.insertBefore(document.createTextNode(lbl), btn.firstChild);
+        }
+        if (isLocalLan) {
+          btn.disabled = true;
+          btn.style.opacity = "0.78";
+          btn.style.cursor = "default";
+        }
+      },
+      onClick: () => {
+        if (isLocalLan) return;
+        closeMoonlightSidebar();
+        toggleModeMenu(true);
+      },
+    });
+  }
+
+  function unregisterTouchSidebarButtons() {
+    if (!window.LumiNoxePlugins || typeof window.LumiNoxePlugins.unregisterSidebarButton !== "function") return;
+    ["tc_vkeys", "tc_vkbd", "tc_afk", "tc_mode"].forEach((id) => {
+      window.LumiNoxePlugins.unregisterSidebarButton(id);
+    });
   }
 
   // ==================== 13. 10-Minute Background Grace & Painless Auto-Reconnect ====================
@@ -3449,33 +3481,55 @@
     document.documentElement.classList.add("lp-suppress-modal");
     const isKicked = mode === "kicked";
     const isTimeout = mode === true;
-    const kickedTitles = {
-      "zh-CN": "已在其他设备发起新串流",
-      "zh-TW": "已在其他裝置發起新串流",
-      en: "New Stream Started Elsewhere",
-      ja: "別の端末で新しい配信が開始されました",
+    const isRelayKick = isKicked && window.__LP_KICK_REASON__ === "relay_limit";
+    const kickedTitles = isRelayKick ? {
+      "zh-CN": "云端中转名额已被新连接接管",
+      "zh-TW": "雲端中繼名額已被新連線接管",
+      en: "Cloud Relay Slot Taken Over",
+      ja: "クラウド中継枠が引き継がれました",
+    } : {
+      "zh-CN": "当前电脑已被新的串流申请接管",
+      "zh-TW": "目前電腦已被新的串流申請接管",
+      en: "Host Stream Taken Over",
+      ja: "このPCの配信が引き継がれました",
     };
-    const kickedSubs = {
-      "zh-CN": "当前账号最多同时保留 1 路串流，旧连接已自动结束。",
-      "zh-TW": "目前帳號最多同時保留 1 路串流，舊連線已自動結束。",
-      en: "Only 1 concurrent stream is allowed per account. This older session was closed.",
-      ja: "1アカウントあたり同時配信は1本までです。以前の接続は自動終了しました。",
+    const kickedSubs = isRelayKick ? {
+      "zh-CN": "另一台设备已发起新的云端中转（TURN/WSS）串流，账号同时仅保留 1 路云端中转（P2P 直连不受限制）。",
+      "zh-TW": "另一台裝置已發起新的雲端中繼（TURN/WSS）串流，帳號同時僅保留 1 路雲端中繼（P2P 直連不受限制）。",
+      en: "Another device started a cloud-relayed (TURN/WSS) stream. Only 1 cloud relay stream is allowed per account (direct P2P is unlimited).",
+      ja: "別の端末で新しいクラウド中継（TURN/WSS）配信が開始されました（P2P直結は台数無制限です）。",
+    } : {
+      "zh-CN": "当前电脑已在其他设备或窗口发起了新的串流申请，本连接已自动断开。如需切回本窗口，请点击下方按钮重新申请串流。",
+      "zh-TW": "目前電腦已在其他裝置或視窗發起新的串流申請，本連線已自動中斷。如需切回本視窗，請點擊下方按鈕重新申請串流。",
+      en: "A newer stream request was started for this host on another tab or device, so this older session was closed. Click below to request and take over the stream.",
+      ja: "このPCに対して別の端末またはウィンドウで新しい配信申請が開始されたため、この接続は自動終了しました。戻るには下のボタンから再申請してください。",
+    };
+    const reclaimLabels = {
+      "zh-CN": "▶ 重新申请并接管串流",
+      "zh-TW": "▶ 重新申請並接管串流",
+      en: "▶ Request & Take Over Stream",
+      ja: "▶ 再申請して引き継ぐ",
     };
     const titleTxt = isKicked ? ("⚠ " + (kickedTitles[LANG] || kickedTitles.en)) : (isTimeout ? "⏱ " + T.bg_timeout_title : "⚠ " + T.bg_failed_title);
     const subTxt = isKicked ? (kickedSubs[LANG] || kickedSubs.en) : (isTimeout ? T.bg_timeout_sub : T.bg_failed_sub);
+    const goTxt = isKicked ? (reclaimLabels[LANG] || reclaimLabels.en) : ("▶ " + T.bg_reconnect_btn);
     bgCard.innerHTML =
       `<div class="lp-bg-box">` +
       `<h3>${titleTxt}</h3>` +
       `<p>${subTxt}</p>` +
       `<div class="lp-bg-acts">` +
       `<button type="button" id="lpbg-back">${T.bg_back_btn}</button>` +
-      `<button type="button" id="lpbg-go" class="lp-primary">${T.bg_reconnect_btn}</button>` +
+      `<button type="button" id="lpbg-go" class="lp-primary">${goTxt}</button>` +
       `</div></div>`;
     bgCard.querySelector("#lpbg-back").addEventListener("click", () => {
       userExited = true;
       try {
         sessionStorage.removeItem(BG_HIDDEN_KEY);
         sessionStorage.removeItem(BG_RESUME_KEY);
+        if (window.top && window.top !== window && window.top.location.origin === location.origin) {
+          window.parent.postMessage({ type: "lp-close-stream-frame" }, location.origin);
+          return;
+        }
       } catch (_e) {}
       location.replace("./");
     });
@@ -3485,7 +3539,15 @@
       droppedWhileBg = false;
       try {
         sessionStorage.removeItem(BG_HIDDEN_KEY);
-        sessionStorage.setItem(BG_RESUME_KEY, JSON.stringify({ ts: Date.now(), tries: 1 }));
+        sessionStorage.removeItem(BG_RESUME_KEY);
+        const nm = location.pathname.match(/^\/n\/([^/]+)\//);
+        const nid = nm ? decodeURIComponent(nm[1]) : "";
+        if (typeof window.__LP_GRANT_STREAM_CLICK__ === "function") {
+          window.__LP_GRANT_STREAM_CLICK__("reclaim_btn", nid);
+        }
+        if (typeof window.__LP_ENTER_ONESHOT_FS__ === "function") {
+          window.__LP_ENTER_ONESHOT_FS__();
+        }
       } catch (_e) {}
       showBgPill(T.bg_reconnecting);
       location.reload();
@@ -3541,39 +3603,10 @@
 
   function triggerPainlessReconnect(reason) {
     if (reconnectingNow || userExited || bgTimedOut || window.__LP_KICKED__) return;
-    recordDiag("auto_reconnect", { reason: reason || "unknown" });
-    let prevTries = 0;
-    try {
-      const r = JSON.parse(sessionStorage.getItem(BG_RESUME_KEY) || "null");
-      if (r && r.ts && (Date.now() - r.ts) < 45000) prevTries = Number(r.tries || 0);
-    } catch (_e) {}
-    if (prevTries >= 3) {
-      try { sessionStorage.removeItem(BG_RESUME_KEY); } catch (_e) {}
-      showBgCard(false);
-      return;
-    }
+    // Never auto-reload stream.html without explicit button click (prevents silent hijack / kick-back loops!)
+    recordDiag("reconnect_prompt", { reason: reason || "unknown" });
     reconnectingNow = true;
-    document.documentElement.classList.add("lp-suppress-modal");
-    showBgPill(T.bg_reconnecting);
-
-    const doReload = () => {
-      if (userExited || bgTimedOut) return;
-      const wasFullscreen = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-      try {
-        sessionStorage.removeItem(BG_HIDDEN_KEY);
-        sessionStorage.setItem(BG_RESUME_KEY, JSON.stringify({ ts: Date.now(), tries: prevTries + 1, wasFullscreen }));
-      } catch (_e) {}
-      location.reload();
-    };
-
-    if (navigator.onLine === false) {
-      let fired = false;
-      const go = () => { if (!fired) { fired = true; setTimeout(doReload, 350); } };
-      window.addEventListener("online", go, { once: true });
-      setTimeout(go, 3500);
-    } else {
-      setTimeout(doReload, 350);
-    }
+    showBgCard(false);
   }
 
   function isFallbackNoticeOpen() {
@@ -3645,32 +3678,8 @@
       }
     } catch (_e) {}
 
-    // If this load is a painless auto-resume / mode switch, display subtle resuming pill & restore fullscreen if active before
+    // If this load is a painless auto-resume / mode switch, display subtle resuming pill (no forced fullscreen loop)
     if (autoResumeMeta) {
-      if (autoResumeMeta.wasFullscreen) {
-        const tryEnterFs = () => {
-          if (document.fullscreenElement || document.webkitFullscreenElement) return true;
-          const el = document.documentElement;
-          const fn = el.requestFullscreen || el.webkitRequestFullscreen;
-          if (typeof fn === "function") {
-            try {
-              const p = fn.call(el);
-              if (p && typeof p.catch === "function") p.catch(() => {});
-            } catch (_fe) {}
-          }
-          return false;
-        };
-        tryEnterFs();
-        const onFirstGesture = () => {
-          tryEnterFs();
-          window.removeEventListener("pointerdown", onFirstGesture, true);
-          window.removeEventListener("touchstart", onFirstGesture, true);
-          window.removeEventListener("keydown", onFirstGesture, true);
-        };
-        window.addEventListener("pointerdown", onFirstGesture, true);
-        window.addEventListener("touchstart", onFirstGesture, { capture: true, passive: true });
-        window.addEventListener("keydown", onFirstGesture, true);
-      }
       showBgPill(T.bg_resuming);
       setTimeout(() => {
         if (autoResumeMeta) {
@@ -3878,7 +3887,12 @@
   function syncAfkSidebarBtn() {
     const sep = (LANG === "zh-CN" || LANG === "zh-TW" || LANG === "ja") ? "：" : ": ";
     document.querySelectorAll("[data-lp-afk-btn='1']").forEach((btn) => {
-      btn.textContent = afkManualLocked ? `🌙 ${T.sb_afk}${sep}${T.on}` : `🌙 ${T.sb_afk}`;
+      const lbl = afkManualLocked ? `🌙 ${T.sb_afk}${sep}${T.on}` : `🌙 ${T.sb_afk}`;
+      if (btn.firstChild && btn.firstChild.nodeType === 3) {
+        if (btn.firstChild.nodeValue !== lbl) btn.firstChild.nodeValue = lbl;
+      } else {
+        btn.insertBefore(document.createTextNode(lbl), btn.firstChild);
+      }
     });
   }
 
@@ -4150,8 +4164,27 @@
     }, true);
 
     enhanceSidebar();
+    if (window.LumiNoxePlugins && typeof window.LumiNoxePlugins.refreshSidebar === "function") {
+      window.LumiNoxePlugins.refreshSidebar();
+      window.LumiNoxePlugins.registerPopup("tc_menu", menu, () => toggleMenu(false));
+      window.LumiNoxePlugins.registerPopup("afk_menu", afkMenu, () => toggleAfkMenu(false));
+      window.LumiNoxePlugins.registerPopup("mode_menu", modeMenu, () => toggleModeMenu(false));
+      window.LumiNoxePlugins.registerPopup("vkbd", vkbd, () => toggleVkbd(false));
+      window.LumiNoxePlugins.registerPopup("editbar", editBar, () => setEditMode(false));
+      window.LumiNoxePlugins.registerPopup("drawer", drawer, () => closeDrawer());
+      window.LumiNoxePlugins.registerPopup("gp_pop", gpPop, () => toggleGpPop(false));
+      window.LumiNoxePlugins.syncUiCursor();
+    }
     const sbRoot = document.getElementById("sidebar-root") || document.body;
-    new MutationObserver(enhanceSidebar).observe(sbRoot, { childList: true, subtree: true });
+    const sbObs = new MutationObserver(() => {
+      enhanceSidebar();
+      if (window.LumiNoxePlugins && typeof window.LumiNoxePlugins.refreshSidebar === "function") {
+        window.LumiNoxePlugins.refreshSidebar();
+      }
+      // Discard mutations caused by enhanceSidebar() itself so it can never spin in a microtask loop
+      sbObs.takeRecords();
+    });
+    sbObs.observe(sbRoot, { childList: true, subtree: true });
 
     // Suppress moonlight-web's redundant "Hold ESC to exit fullscreen" notification toast
     const suppressEscToast = () => {
@@ -4389,11 +4422,76 @@
     initBackgroundKeepAlive();
     initAfkPowerSaver();
     initTouchZoomPan();
+
+    // Auto-disable virtual gamepad & hide virtual gamepad overlay whenever a real physical gamepad connects
+    window.addEventListener("gamepadconnected", (e) => {
+      const id = (e && e.gamepad && e.gamepad.id) || "";
+      if (id.indexOf("LumiNoxe Virtual Controller") >= 0) return;
+      disconnectVirtualGamepad();
+      toggleGpPop(false);
+      renderOverlay();
+    });
+    window.addEventListener("gamepaddisconnected", (e) => {
+      const id = (e && e.gamepad && e.gamepad.id) || "";
+      if (id.indexOf("LumiNoxe Virtual Controller") >= 0) return;
+      setTimeout(() => renderOverlay(), 120);
+    });
+    setInterval(() => {
+      if (hasRealPhysicalGamepad() && (vgpConnected || (layer && layer.style.display !== "none" && hasGamepadControls() && !editMode))) {
+        disconnectVirtualGamepad();
+        renderOverlay();
+      }
+    }, 1500);
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", init);
-  } else {
+  let tcInitialized = false;
+  function startTouchControls() {
+    registerTouchSidebarButtons();
+    if (tcInitialized) {
+      if (layer) layer.style.display = "";
+      if (ball) renderBall();
+      return;
+    }
+    tcInitialized = true;
     init();
+  }
+
+  function teardownTouchControls() {
+    unregisterTouchSidebarButtons();
+    closeAllCenterMenus();
+    toggleVkbd(false);
+    toggleGpPop(false);
+    setEditMode(false);
+    disconnectVirtualGamepad();
+    if (layer) layer.style.display = "none";
+    if (ball) ball.style.display = "none";
+  }
+
+  if (window.LumiNoxePlugins) {
+    window.LumiNoxePlugins.register({
+      id: "touch_controls",
+      icon: "🕹️",
+      scope: "stream",
+      order: 80,
+      defaultEnabled: true,
+      name: {
+        "zh-CN": "触控虚拟按键 / 键盘 / 挂机",
+        "zh-TW": "觸控虛擬按鍵 / 鍵盤 / 掛機",
+        en: "Touch Controls, Keyboard & AFK",
+        ja: "仮想パッド・キーボード・省電力",
+      },
+      desc: {
+        "zh-CN": "虚拟按键与手柄、104 键虚拟键盘、挂机降码率、模式切换与手势缩放",
+        "zh-TW": "虛擬按鍵與手把、104 鍵虛擬鍵盤、掛機降碼率、模式切換與手勢縮放",
+        en: "Virtual touch/gamepad overlay, 104-key keyboard, AFK saver & pinch zoom",
+        ja: "仮想キー/パッド、104キーキーボード、省電力・ピンチ拡大",
+      },
+      setup: startTouchControls,
+      teardown: teardownTouchControls,
+    });
+  } else if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startTouchControls);
+  } else {
+    startTouchControls();
   }
 })();

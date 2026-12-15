@@ -1,0 +1,79 @@
+{
+  "schema": 2,
+  "overlay_rev": 77,
+  "client_version": "1.0.3",
+  "modules": [
+    {
+      "id": "plugin_core",
+      "file": "plugin_core.js",
+      "scope": "all",
+      "core": true,
+      "order": 10,
+      "size": 79164,
+      "sha256": "d29016c860f134c3534349eaa429535a0222998bef1cf0b74eca41e3815bcf98"
+    },
+    {
+      "id": "qos_defaults",
+      "file": "qos_defaults.js",
+      "scope": "all",
+      "core": true,
+      "order": 20,
+      "size": 50285,
+      "sha256": "cac1cbb88f769e8d954407bfc9d842c87b70c6087b0b5fe2a8367c54be180438"
+    },
+    {
+      "id": "sunshine_sync",
+      "file": "sunshine_sync.js",
+      "scope": "index",
+      "core": false,
+      "order": 30,
+      "size": 51979,
+      "sha256": "e079fbcb70d7a787e3df22bd05f7f8c9569545cb58f6f70e0fbb4e83c2e4900c"
+    },
+    {
+      "id": "stats_hud",
+      "file": "stats_hud.js",
+      "scope": "stream",
+      "core": false,
+      "order": 40,
+      "size": 48175,
+      "sha256": "8d59b61f9c260a5d8396eb98f834c71370be3f71265fdf8160d95644e970a526"
+    },
+    {
+      "id": "cursor_hide",
+      "file": "cursor_hide.js",
+      "scope": "stream",
+      "core": false,
+      "order": 50,
+      "size": 7616,
+      "sha256": "d3821367902c2723a785644c523be24569e1f3d12a5e14744adf79c9091fff62"
+    },
+    {
+      "id": "game_mode",
+      "file": "game_mode.js",
+      "scope": "stream",
+      "core": false,
+      "order": 60,
+      "size": 41657,
+      "sha256": "d898728757e2879ac176c964ac9552a41000507558ab69ba76f5adfd37d438a4"
+    },
+    {
+      "id": "gyro_motion",
+      "file": "gyro_motion.js",
+      "scope": "stream",
+      "core": false,
+      "order": 70,
+      "size": 87036,
+      "sha256": "a9a68e61a9437ac5d281b79544bdf84e3aee3199ce929533acda14cc62c34617"
+    },
+    {
+      "id": "touch_controls",
+      "file": "touch_controls.js",
+      "scope": "stream",
+      "core": false,
+      "order": 80,
+      "size": 185730,
+      "sha256": "280d4d57095a4cc01ff1f5ea75efd3ca19a94ac41e48988417289ab11ac20a59"
+    }
+  ]
+}

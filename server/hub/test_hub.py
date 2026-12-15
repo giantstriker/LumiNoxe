@@ -43,6 +43,13 @@ async def run_tests() -> None:
         mw = web.Application()
         mw.router.add_get(f"{prefix}/api/ping", lambda r: web.json_response({"from": tag}))
         mw.router.add_get(
+            f"{prefix}/",
+            lambda r: web.Response(
+                text='<html><head><title>Index</title><script src="./lp-overlay/qos_defaults.js?v=30"></script></head><body><div class=settings></div></body></html>',
+                content_type="text/html",
+            ),
+        )
+        mw.router.add_get(
             f"{prefix}/stream.html",
             lambda r: web.Response(text="<html><head><title>Stream</title></head><body><script src=stream.js></script></body></html>", content_type="text/html"),
         )
@@ -238,18 +245,15 @@ async def run_tests() -> None:
             h = await r.text()
             assert "爱丽丝的私密电脑" in h and "/s/alice-pc/config" not in h and "admin-pc" not in h
 
-        # 6. Own node works (including injected compact Stats HUD on stream.html), cross-user access -> 403 Forbidden!
+        # 6. Own node works, cross-user access -> 403 Forbidden!
         async with s_alice.get(f"{base}/n/alice-pc/api/ping") as r:
             assert r.status == 200 and (await r.json())["from"] == "alice-box"
-        async with s_alice.get(f"{base}/n/alice-pc/stream.html") as r:
-            st_html = await r.text()
-            assert r.status == 200 and '/lp-assets/stats_hud.js' in st_html and '/lp-assets/touch_controls.js' in st_html
-        async with s_alice.get(f"{base}/lp-assets/stats_hud.js") as r:
-            st_js = await r.text()
-            assert r.status == 200 and "currentRoundTripTime" in st_js and "lp-stats-hud" in st_js
-        async with s_alice.get(f"{base}/lp-assets/touch_controls.js") as r:
-            tc_js = await r.text()
-            assert r.status == 200 and "lp-tc-ball" in tc_js and "lp_touch_controls_v3" in tc_js and "enhanceSidebar" in tc_js and "LumiNoxe Virtual Controller" in tc_js
+        async with s_admin.get(f"{base}/lp-api/nodes/alice-pc/sunshine/coupled") as r:
+            assert r.status in (403, 503)
+        async with s_admin.post(f"{base}/lp-api/nodes/alice-pc/sunshine/coupled", json={"config": {"max_bitrate": 0}}) as r:
+            assert r.status in (403, 503)
+        async with s_admin.post(f"{base}/lp-api/nodes/alice-pc/sunshine/stop-session") as r:
+            assert r.status in (403, 503)
         async with s_alice.get(f"{base}/lp-api/nodes/alice-pc/lan-info") as r:
             lan_d = await r.json()
             assert r.status == 200 and lan_d["ok"] is True and lan_d["web_port"] == 19891
@@ -507,6 +511,305 @@ async def run_tests() -> None:
             except RuntimeError:
                 raised = True
             assert raised, "Corrupted non-empty Hub DB must raise RuntimeError instead of wiping!"
+
+        # 14. Modular overlay bundle validation + same-account peer distribution & portal version badge!
+        from src import __version__ as client_ver
+        from src.overlay_bundle import (
+            OVERLAY_REV,
+            apply_overlay_bundle,
+            export_overlay_bundle,
+            get_installed_overlay_rev,
+            seed_overlay_from_assets,
+            validate_overlay_bundle,
+        )
+
+        assets_ov = Path(__file__).resolve().parents[2] / "client" / "assets" / "web_overlay"
+        with tempfile.TemporaryDirectory() as ov_tmp:
+            s_old = Path(ov_tmp) / "old_static"
+            s_new = Path(ov_tmp) / "new_static"
+            for sd in (s_old, s_new):
+                sd.mkdir(parents=True, exist_ok=True)
+                (sd / "index.html").write_text("<html><head></head><body>idx</body></html>", encoding="utf-8")
+                (sd / "stream.html").write_text("<html><head></head><body>stm</body></html>", encoding="utf-8")
+
+            rev_new = seed_overlay_from_assets(s_new, assets_ov, client_version=client_ver)
+            assert rev_new == OVERLAY_REV
+            exported = export_overlay_bundle(s_new, client_ver)
+            assert exported and validate_overlay_bundle(exported)[0]
+
+            # Tamper check must fail SHA-256 verification
+            tampered = dict(exported)
+            tampered["files"] = dict(exported["files"])
+            tampered["files"]["qos_defaults.js"] = "// tampered"
+            assert not validate_overlay_bundle(tampered)[0]
+
+            # Seed old node at r10, then verify live peer sync upgrades old node to OVERLAY_REV
+            old_bundle = dict(exported)
+            old_bundle["overlay_rev"] = 10
+            ok_old, _, r_old = apply_overlay_bundle(s_old, old_bundle, local_client_version=client_ver, upgrade_only=False)
+            assert ok_old and r_old == 10
+
+            t_peer_old = EmbeddedTunnelClient(
+                server_url=base,
+                join_token=admin_token,
+                client_id="admin-old-peer",
+                display_name="Admin Old PC",
+                local_port=19890,
+                static_dir=s_old,
+            )
+            t_peer_new = EmbeddedTunnelClient(
+                server_url=base,
+                join_token=admin_token,
+                client_id="admin-new-peer",
+                display_name="Admin New PC",
+                local_port=19892,
+                static_dir=s_new,
+            )
+            try:
+                t_peer_old.start()
+                for _ in range(40):
+                    if t_peer_old.is_connected:
+                        break
+                    await asyncio.sleep(0.1)
+                assert t_peer_old.is_connected
+                assert get_installed_overlay_rev(s_old) == 10
+
+                t_peer_new.start()
+                for _ in range(60):
+                    if get_installed_overlay_rev(s_old) == OVERLAY_REV:
+                        break
+                    await asyncio.sleep(0.1)
+                assert get_installed_overlay_rev(s_old) == OVERLAY_REV, "Old same-account PC must auto-upgrade via peer sync!"
+                assert f'window.__LP_CLIENT_VERSION__="{client_ver}"' in (s_old / "stream.html").read_text(encoding="utf-8")
+
+                # Portal must show client version & overlay rev badge for Admin's upgraded nodes
+                async with s_admin.get(f"{base}/") as r:
+                    portal_html = await r.text()
+                    assert r.status == 200
+                    assert f"v{client_ver} · r{OVERLAY_REV}" in portal_html
+
+                # Legacy node (/n/admin-pc/ with overlay_rev=0) automatically receives peer-cached overlay bridge!
+                async with s_admin.get(f"{base}/n/admin-pc/") as r:
+                    idx_html = await r.text()
+                    assert r.status == 200 and '/lp-assets/qos_defaults.js' in idx_html and '/lp-assets/sunshine_sync.js' in idx_html
+                    assert '/lp-assets/stats_hud.js' not in idx_html
+                async with s_admin.get(f"{base}/n/admin-pc/stream.html") as r:
+                    st_html = await r.text()
+                    assert r.status == 200 and '/lp-assets/stats_hud.js' in st_html and '/lp-assets/touch_controls.js' in st_html and '/lp-assets/gyro_motion.js' in st_html
+                    assert '/lp-assets/sunshine_sync.js' not in st_html
+
+                # Strict owner isolation: unauthenticated visitor must NOT access Admin's peer-cached overlay via /lp-assets/
+                async with aiohttp.ClientSession() as s_anon:
+                    async with s_anon.get(f"{base}/lp-assets/qos_defaults.js") as r:
+                        assert r.status == 401
+                async with s_admin.get(f"{base}/lp-assets/sunshine_sync.js") as r:
+                    ss_js = await r.text()
+                    assert r.status == 200 and "lp-sun-topbar" in ss_js and "/lp-api/sunshine" in ss_js and "computeConflicts" in ss_js
+                async with s_admin.get(f"{base}/lp-assets/qos_defaults.js") as r:
+                    qd_js = await r.text()
+                    assert r.status == 200 and "lp-back-portal-btn" in qd_js and "lp-client-ver-badge" in qd_js
+                async with s_admin.get(f"{base}/lp-assets/stats_hud.js") as r:
+                    st_js = await r.text()
+                    assert r.status == 200 and "currentRoundTripTime" in st_js and "lp-stats-hud" in st_js
+                async with s_admin.get(f"{base}/lp-assets/touch_controls.js") as r:
+                    tc_js = await r.text()
+                    assert r.status == 200 and "lp-tc-ball" in tc_js and "lp_touch_controls_v3" in tc_js
+                async with s_admin.get(f"{base}/lp-assets/plugin_core.js") as r:
+                    pc_js = await r.text()
+                    assert r.status == 200 and "LumiNoxePlugins" in pc_js and "lp-ui-cursor-open" in pc_js and "lp-sb-ver" in pc_js
+                async with s_admin.get(f"{base}/lp-assets/cursor_hide.js") as r:
+                    ch_js = await r.text()
+                    assert r.status == 200 and "lp-hide-cursor" in ch_js and "lp-ui-cursor-open" in ch_js
+                async with s_admin.get(f"{base}/lp-assets/game_mode.js") as r:
+                    gm_js = await r.text()
+                    assert r.status == 200 and "hiddeninput" in gm_js and "/lp-api/game-mode" in gm_js
+
+                # 15. Core Self-Stream Guard (Remote + Local underlying block)
+                from src.tunnel import sdp_contains_own_host_candidate
+                own_set = {"127.0.0.1", "::1", "192.168.9.182", "2409:8a00::1234"}
+                assert sdp_contains_own_host_candidate("a=candidate:1 1 udp 2122260223 192.168.9.182 54321 typ host", own_set) is True
+                assert sdp_contains_own_host_candidate("a=candidate:1 1 udp 2122260223 127.0.0.1 54321 typ host", own_set) is True
+                assert sdp_contains_own_host_candidate("a=candidate:1 1 udp 2122260223 2409:8a00::1234 54321 typ host", own_set) is True
+                assert sdp_contains_own_host_candidate("a=candidate:1 1 udp 2122260223 192.168.9.200 54321 typ host", own_set) is False
+                assert sdp_contains_own_host_candidate("a=candidate:1 1 udp 1686052607 192.168.9.182 54321 typ srflx", own_set) is False
+
+                # Query local loopback bridge /lp-api/self-identity on t_peer_new (port = local_port + 1)
+                new_bridge_port = t_peer_new.local_port + 1
+                async with aiohttp.ClientSession() as s_probe:
+                    async with s_probe.get(f"http://127.0.0.1:{new_bridge_port}/lp-api/self-identity") as r:
+                        assert r.status == 200
+                        ident = await r.json()
+                        assert ident["ok"] is True and ident["is_same_host"] is True
+                        assert ident["node_id"] == "admin-new-pc" and ident["self_proof"]
+
+                # Hub must reject forged self_proof with 403
+                async with s_admin.post(
+                    f"{base}/lp-api/self-guard/bind",
+                    json={"node_id": "admin-new-pc", "self_proof": "0" * 64, "bucket": ident["bucket"]},
+                ) as r:
+                    assert r.status == 403
+
+                # Hub accepts valid cryptographic self_proof and sets HttpOnly lp_self_node cookie
+                async with s_admin.post(
+                    f"{base}/lp-api/self-guard/bind",
+                    json={"node_id": ident["node_id"], "self_proof": ident["self_proof"], "bucket": ident["bucket"]},
+                ) as r:
+                    assert r.status == 200
+                    assert (await r.json())["bound_node"] == "admin-new-pc"
+
+                # Self-stream endpoints on admin-new-pc are HARD-BLOCKED (403) at Hub layer
+                async with s_admin.get(f"{base}/n/admin-new-pc/stream.html?lang=zh-CN") as r:
+                    blk_html = await r.text()
+                    assert r.status == 403 and "admin-new-pc" in blk_html and ("已禁止本机自串流" in blk_html or "Self-Streaming Blocked" in blk_html)
+                async with s_admin.post(f"{base}/n/admin-new-pc/api/host/stream/webrtc", data="v=0\r\n") as r:
+                    assert r.status == 403
+                    assert (await r.json())["error"] == "self_stream_forbidden"
+                async with s_admin.get(
+                    f"{base}/n/admin-new-pc/api/host/stream/web_socket",
+                    headers={"Upgrade": "websocket", "Connection": "Upgrade"},
+                ) as r:
+                    assert r.status == 403
+
+                # Portal marks admin-new-pc as self-host blocked, while streaming OTHER node (admin-pc) still works!
+                async with s_admin.get(f"{base}/?lang=zh-CN") as r:
+                    p_html2 = await r.text()
+                    assert r.status == 200 and "self-host" in p_html2 and "已禁止自串流" in p_html2
+                async with s_admin.get(f"{base}/n/admin-pc/stream.html") as r:
+                    assert r.status == 200
+
+                # 16. Game Mode dual-end IME lock API (Hub tunnel + local bridge)
+                async with s_admin.post(f"{base}/lp-api/nodes/admin-new-pc/game-mode", json={"enabled": True, "ttl_sec": 20}) as r:
+                    assert r.status == 200
+                    gm_res = await r.json()
+                    assert gm_res["ok"] is True and gm_res["enabled"] is True
+                async with s_admin.post(f"{base}/lp-api/nodes/admin-new-pc/game-mode", json={"enabled": False}) as r:
+                    assert r.status == 200 and (await r.json())["enabled"] is False
+                async with aiohttp.ClientSession() as s_gm:
+                    async with s_gm.post(f"http://127.0.0.1:{new_bridge_port}/lp-api/game-mode", json={"enabled": False}) as r:
+                        assert r.status == 200 and (await r.json())["ok"] is True
+
+                # 17. Explicit stream-claim takeover: NEW request ALWAYS kicks OLD active stream (zero race!)
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-new-pc/stream-claim",
+                    json={"tab_id": "tab-old-A", "device_id": "dev-A"},
+                ) as r:
+                    assert r.status == 200
+                    ca = await r.json()
+                    assert ca["ok"] is True and ca["gen"] >= 1 and ca["claim_id"]
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-new-pc/stream-lease",
+                    json={"gen": ca["gen"], "claim_id": ca["claim_id"], "tab_id": "tab-old-A", "device_id": "dev-A"},
+                ) as r:
+                    la = await r.json()
+                    assert la["ok"] is True and la["kicked"] is False
+
+                # Device B clicks Start/Takeover Stream -> bumps gen and binds claim_b immediately
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-new-pc/stream-claim",
+                    json={"tab_id": "tab-new-B", "device_id": "dev-B"},
+                ) as r:
+                    assert r.status == 200
+                    cb = await r.json()
+                    assert cb["ok"] is True and cb["gen"] > ca["gen"] and cb["claim_id"] != ca["claim_id"]
+                    assert cb["kicked"] >= 1
+
+                # Race test: OLD stream A heartbeats BEFORE new stream B sends its first lease -> A MUST be kicked!
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-new-pc/stream-lease",
+                    json={"gen": ca["gen"], "claim_id": ca["claim_id"], "tab_id": "tab-old-A", "device_id": "dev-A"},
+                ) as r:
+                    la2 = await r.json()
+                    assert la2["ok"] is True and la2["kicked"] is True, f"Old stream A must be kicked! {la2}"
+
+                # Kicked old stream A releasing on unload MUST NOT wipe new stream B's slot
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-new-pc/stream-release",
+                    json={"claim_id": ca["claim_id"], "tab_id": "tab-old-A"},
+                ) as r:
+                    rel_a = await r.json()
+                    assert rel_a["ok"] is True and rel_a["released"] == 0
+
+                # New stream B heartbeats -> MUST remain alive and renewed!
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-new-pc/stream-lease",
+                    json={"gen": cb["gen"], "claim_id": cb["claim_id"], "tab_id": "tab-new-B", "device_id": "dev-B", "transport": "p2p"},
+                ) as r:
+                    lb = await r.json()
+                    assert lb["ok"] is True and lb["kicked"] is False and lb["renewed"] >= 1, f"New stream B must win! {lb}"
+
+                # 18. Multi-host P2P exemption vs cloud-relay (TURN/WSS) limit!
+                # 18a. Two different hosts BOTH using P2P -> BOTH stay alive simultaneously!
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-old-pc/stream-claim",
+                    json={"tab_id": "tab-old-host", "device_id": "dev-1"},
+                ) as r:
+                    c_old = await r.json()
+                    assert c_old["ok"] is True
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-old-pc/stream-lease",
+                    json={"gen": c_old["gen"], "claim_id": c_old["claim_id"], "tab_id": "tab-old-host", "device_id": "dev-1", "transport": "p2p"},
+                ) as r:
+                    assert (await r.json())["kicked"] is False
+                # Existing P2P stream on admin-new-pc MUST still be alive too!
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-new-pc/stream-lease",
+                    json={"gen": cb["gen"], "claim_id": cb["claim_id"], "tab_id": "tab-new-B", "device_id": "dev-B", "transport": "p2p"},
+                ) as r:
+                    assert (await r.json())["kicked"] is False, "Cross-host P2P streams must coexist!"
+
+                # 18b. admin-old-pc switches to TURN relay while admin-new-pc is P2P -> BOTH stay alive!
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-old-pc/stream-lease",
+                    json={"gen": c_old["gen"], "claim_id": c_old["claim_id"], "tab_id": "tab-old-host", "device_id": "dev-1", "transport": "relay"},
+                ) as r:
+                    assert (await r.json())["kicked"] is False
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-new-pc/stream-lease",
+                    json={"gen": cb["gen"], "claim_id": cb["claim_id"], "tab_id": "tab-new-B", "device_id": "dev-B", "transport": "p2p"},
+                ) as r:
+                    assert (await r.json())["kicked"] is False, "P2P stream must NOT be kicked by another host's TURN relay!"
+
+                # 18c. Now a NEWER claim on admin-new-pc uses TURN relay -> newer relay wins & kicks older relay on admin-old-pc!
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-new-pc/stream-claim",
+                    json={"tab_id": "tab-new-relay", "device_id": "dev-2"},
+                ) as r:
+                    c_new_r = await r.json()
+                    assert c_new_r["ok"] is True
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-new-pc/stream-lease",
+                    json={"gen": c_new_r["gen"], "claim_id": c_new_r["claim_id"], "tab_id": "tab-new-relay", "device_id": "dev-2", "transport": "relay"},
+                ) as r:
+                    lnr = await r.json()
+                    assert lnr["kicked"] is False, f"Newer relay must win: {lnr}"
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-old-pc/stream-lease",
+                    json={"gen": c_old["gen"], "claim_id": c_old["claim_id"], "tab_id": "tab-old-host", "device_id": "dev-1", "transport": "relay"},
+                ) as r:
+                    lor = await r.json()
+                    assert lor["kicked"] is True and lor.get("reason") == "relay_limit", f"Older relay must be kicked with relay_limit: {lor}"
+
+                # 18d. Fail-closed pending timeout: unverified pending stream aged > 8s is promoted to "relay" and evicted by newer relay!
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-old-pc/stream-claim",
+                    json={"tab_id": "tab-silent-pending", "device_id": "dev-old"},
+                ) as r:
+                    c_pend = await r.json()
+                    assert c_pend["ok"] is True
+                # Age that pending slot past 8s grace window and make its seq older than c_new_r
+                for entry in hub["active_streams"]["playadmin"].values():
+                    if entry.get("claim_id") == c_pend["claim_id"]:
+                        entry["started_at"] -= 15.0
+                        entry["seq"] = 0
+                async with s_admin.post(
+                    f"{base}/lp-api/nodes/admin-old-pc/stream-lease",
+                    json={"gen": c_pend["gen"], "claim_id": c_pend["claim_id"], "tab_id": "tab-silent-pending", "device_id": "dev-old"},
+                ) as r:
+                    lp = await r.json()
+                    assert lp["kicked"] is True and lp.get("reason") == "relay_limit", f"Aged unverified pending must be promoted & evicted: {lp}"
+            finally:
+                t_peer_old.stop()
+                t_peer_new.stop()
 
         print("ALL LUMINOXE TOKEN-ONLY CLIENT, WEB INVITE, STREAMING & 4-LANG TESTS PASSED!")
     finally:

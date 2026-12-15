@@ -9,6 +9,8 @@ import hmac
 import ipaddress
 import json
 import os
+import re
+import secrets
 import socket
 import time
 import urllib.parse
@@ -42,9 +44,11 @@ TURN_PASS = os.environ.get("TURN_PASS", "")
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 MAX_STREAMS_PER_USER = max(0, int(os.environ.get("MAX_STREAMS_PER_USER", "1")))
+PENDING_TRANSPORT_GRACE_SECS = max(0.0, float(os.environ.get("PENDING_TRANSPORT_GRACE_SECS", "8.0")))
 
 COOKIE_NAME = "lp_portal_session"
 SUNSHINE_COOKIE = "lp_sun_node"
+SELF_NODE_COOKIE = "lp_self_node"
 COOKIE_TTL = 7 * 24 * 3600
 SUNSHINE_ROOT_PAGES = (
     "/config",
@@ -123,6 +127,12 @@ class TunnelSession:
         self.lan_ip: str = ""
         self.web_port: int = 0
         self.nat_type: str = ""
+        self.has_ipv6: bool = False
+        self.client_version: str = ""
+        self.overlay_rev: int = 0
+        self.plugin_schema: int = 1
+        self.overlay_export_futures: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
+        self.self_guard_secret: str = secrets.token_hex(24)
         self.closed = False
 
     def video_queue_metrics(self) -> dict[str, int]:
@@ -160,6 +170,9 @@ class TunnelSession:
         for fut in list(self.ws_open_futures.values()):
             if not fut.done():
                 fut.set_result((False, reason))
+        for fut in list(self.overlay_export_futures.values()):
+            if not fut.done():
+                fut.set_result(None)
         for q in list(self.ws_queues.values()):
             q.put_nowait(None)
 
@@ -199,6 +212,20 @@ class TunnelSession:
             nt = str(msg.get("nat_type") or "").strip().lower()
             if nt in ("open", "cone", "symmetric", "blocked", "unknown"):
                 self.nat_type = nt
+            if "has_ipv6" in msg:
+                self.has_ipv6 = bool(msg.get("has_ipv6"))
+        elif mtype == "overlay_export_resp":
+            rid = str(msg.get("req_id") or "")
+            fut = self.overlay_export_futures.pop(rid, None)
+            if fut and not fut.done():
+                fut.set_result(msg.get("bundle") if msg.get("ok") else None)
+        elif mtype == "overlay_sync_ack":
+            try:
+                rev = int(msg.get("overlay_rev") or 0)
+                if rev > self.overlay_rev:
+                    self.overlay_rev = rev
+            except Exception:
+                pass
 
     def dispatch_binary(self, raw: bytes) -> None:
         self.bytes_transferred += len(raw)
@@ -336,9 +363,83 @@ def _strip_hub_cookie(cookie_header: str) -> str:
         kv = part.strip()
         if not kv:
             continue
-        if kv.split("=", 1)[0].strip() not in (COOKIE_NAME, SUNSHINE_COOKIE):
+        if kv.split("=", 1)[0].strip() not in (COOKIE_NAME, SUNSHINE_COOKIE, SELF_NODE_COOKIE):
             kept.append(kv)
     return "; ".join(kept)
+
+
+def _sign_self_node(secret: str, node_id: str, expires_at: int) -> str:
+    payload = f"self:{node_id}:{expires_at}"
+    sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}"
+
+
+def _verified_self_node(request: web.Request) -> str:
+    tok = (request.cookies.get(SELF_NODE_COOKIE) or "").strip()
+    if "." not in tok:
+        return ""
+    payload, sig = tok.rsplit(".", 1)
+    parts = payload.split(":")
+    if len(parts) != 3 or parts[0] != "self":
+        return ""
+    nid, exp_s = parts[1], parts[2]
+    if not NODE_ID_RE.match(nid):
+        return ""
+    try:
+        if int(exp_s) < int(time.time()):
+            return ""
+    except ValueError:
+        return ""
+    secret: str = request.app["session_secret"]
+    expected = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return ""
+    return nid
+
+
+def _is_stream_endpoint(path: str) -> bool:
+    base = (path or "").split("?", 1)[0].rstrip("/").lower()
+    return (
+        base.endswith("/stream.html")
+        or base.endswith("/api/host/stream/webrtc")
+        or "/api/host/stream/webrtc/" in base
+        or base.endswith("/api/host/stream/web_socket")
+        or "/api/host/stream/web_socket/" in base
+    )
+
+
+def _render_self_stream_blocked_html(lang: str, nid: str) -> str:
+    heading = tr(lang, "self_block_heading")
+    desc = tr(lang, "self_block_desc")
+    back = tr(lang, "self_block_back")
+    safe_nid = re.sub(r"[^a-zA-Z0-9._-]", "", nid or "")
+    return f"""<!doctype html>
+<html lang="{lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{heading}</title>
+<style>
+  body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#09111f;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;padding:24px;box-sizing:border-box;}}
+  .box{{max-width:480px;width:100%;background:#111c32;border:1px solid #7f1d1d;border-radius:16px;padding:28px 24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.45);}}
+  .ico{{font-size:44px;margin-bottom:10px;}}
+  h1{{margin:0 0 12px;font-size:21px;color:#fca5a5;}}
+  p{{margin:0 0 18px;font-size:14px;line-height:1.7;color:#cbd5e1;}}
+  .nid{{display:inline-block;margin-bottom:18px;padding:4px 10px;border-radius:999px;background:#1e293b;color:#94a3b8;font-size:12px;font-family:ui-monospace,Consolas,monospace;}}
+  a.btn{{display:inline-block;padding:10px 20px;border-radius:10px;background:#2563eb;color:#fff;text-decoration:none;font-weight:600;font-size:14px;}}
+  a.btn:hover{{background:#1d4ed8;}}
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="ico">🚫</div>
+    <h1>{heading}</h1>
+    <div class="nid">{safe_nid}</div>
+    <p>{desc}</p>
+    <a class="btn" href="/">{back}</a>
+  </div>
+</body>
+</html>"""
 
 
 def _user_from_bearer(request: web.Request) -> dict[str, Any] | None:
@@ -390,12 +491,162 @@ def _html_resp(request: web.Request, text: str, lang: str, status: int = 200) ->
 
 
 # -------------------- Auth, Setup & Registration Handlers --------------------
-QOS_DEFAULTS_PATH = Path(__file__).resolve().parent / "qos_defaults.js"
-STATS_HUD_PATH = Path(__file__).resolve().parent / "stats_hud.js"
-TOUCH_CTRL_PATH = Path(__file__).resolve().parent / "touch_controls.js"
-QOS_DEFAULTS_TAG = '<script src="/lp-assets/qos_defaults.js?v=30"></script>'
-STATS_HUD_TAG = '<script src="/lp-assets/stats_hud.js?v=30"></script>'
-TOUCH_CTRL_TAG = '<script src="/lp-assets/touch_controls.js?v=30"></script>'
+# Modular web plugins now live exclusively on clients (`client/assets/web_overlay/`).
+# Hub acts as a manifest-driven same-account version coordinator & cache (supports schema 1 & 2+).
+_SAFE_PLUGIN_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}\.js$")
+_VALID_PLUGIN_SCOPES = frozenset(("all", "index", "stream"))
+_MAX_PLUGIN_MODULES = 32
+_MAX_PLUGIN_BUNDLE_BYTES = 3 * 1024 * 1024
+
+
+def _validate_peer_overlay_bundle(bundle: Any) -> tuple[bool, str]:
+    if not isinstance(bundle, dict):
+        return False, "invalid_bundle"
+    try:
+        rev = int(bundle.get("overlay_rev") or 0)
+    except Exception:
+        return False, "invalid_rev"
+    if rev <= 0 or rev > 1_000_000:
+        return False, "rev_out_of_range"
+    files = bundle.get("files")
+    modules = bundle.get("modules")
+    if not isinstance(files, dict) or not isinstance(modules, list) or not modules:
+        return False, "missing_files"
+    if len(modules) > _MAX_PLUGIN_MODULES:
+        return False, "too_many_modules"
+    seen: set[str] = set()
+    total = 0
+    for m in modules:
+        if not isinstance(m, dict):
+            return False, "invalid_module"
+        fname = str(m.get("file") or "")
+        scope = str(m.get("scope") or "stream")
+        if not _SAFE_PLUGIN_FILE_RE.match(fname) or fname in seen:
+            return False, f"bad_file:{fname}"
+        if scope not in _VALID_PLUGIN_SCOPES:
+            return False, f"bad_scope:{fname}"
+        content = files.get(fname)
+        if not isinstance(content, str) or not content.strip():
+            return False, f"empty_file:{fname}"
+        raw = content.encode("utf-8")
+        total += len(raw)
+        if total > _MAX_PLUGIN_BUNDLE_BYTES:
+            return False, "bundle_too_large"
+        expected = str(m.get("sha256") or "").lower()
+        actual = hashlib.sha256(raw).hexdigest()
+        if not expected or expected != actual:
+            return False, f"sha256_mismatch:{fname}"
+        seen.add(fname)
+    if "qos_defaults.js" not in seen:
+        return False, "incomplete_bundle"
+    return True, "ok"
+
+
+def _owner_overlay_cache_path(owner: str) -> Path:
+    safe_owner = re.sub(r"[^a-zA-Z0-9._-]", "_", owner or "unknown")[:64]
+    return DATA_DIR / "overlay_cache" / f"{safe_owner}.json"
+
+
+def _load_owner_overlay_cache(app: web.Application, owner: str) -> dict[str, Any] | None:
+    cache: dict[str, dict[str, Any]] = app["overlay_cache"]
+    if owner in cache:
+        return cache[owner]
+    p = _owner_overlay_cache_path(owner)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        ok, _ = _validate_peer_overlay_bundle(data)
+        if ok:
+            cache[owner] = data
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def _save_owner_overlay_cache(app: web.Application, owner: str, bundle: dict[str, Any]) -> None:
+    app["overlay_cache"][owner] = bundle
+    try:
+        p = _owner_overlay_cache_path(owner)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+async def _request_overlay_export(session: TunnelSession, timeout: float = 8.0) -> dict[str, Any] | None:
+    if session.closed:
+        return None
+    rid = secrets.token_hex(8)
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[dict[str, Any] | None] = loop.create_future()
+    session.overlay_export_futures[rid] = fut
+    try:
+        await session.send_json({"type": "overlay_export_req", "req_id": rid})
+        return await asyncio.wait_for(fut, timeout=timeout)
+    except Exception:
+        return None
+    finally:
+        session.overlay_export_futures.pop(rid, None)
+
+
+async def _coordinate_owner_overlay_sync(app: web.Application, owner: str, session: TunnelSession) -> None:
+    """Coordinate same-account peer distribution: pull from newest node & push to older online nodes."""
+    if session.closed or session.overlay_rev <= 0:
+        return
+    cached = _load_owner_overlay_cache(app, owner)
+    cached_rev = int(cached.get("overlay_rev") or 0) if cached else 0
+    cached_schema = int(cached.get("schema") or 1) if cached else 0
+    tunnels: dict[str, TunnelSession] = app["tunnels"]
+
+    if session.overlay_rev > cached_rev or (
+        session.overlay_rev == cached_rev and session.plugin_schema > cached_schema
+    ):
+        bundle = await _request_overlay_export(session)
+        if not bundle:
+            return
+        ok, err = _validate_peer_overlay_bundle(bundle)
+        if not ok:
+            print(f"[hub] Rejected overlay bundle from {session.node_id}: {err}")
+            return
+        new_rev = int(bundle["overlay_rev"])
+        new_schema = int(bundle.get("schema") or 1)
+        if new_rev > cached_rev or (new_rev == cached_rev and new_schema > cached_schema):
+            _save_owner_overlay_cache(app, owner, bundle)
+            b_schema = int(bundle.get("schema") or 1)
+            print(f"[hub] Cached same-account overlay bundle r{new_rev} (schema={b_schema}, plugins={len(bundle.get('modules') or [])}) from {owner}/{session.node_id}")
+            for other in list(tunnels.values()):
+                if (
+                    other is not session
+                    and not other.closed
+                    and other.owner == owner
+                    and 0 < other.overlay_rev < new_rev
+                    and other.plugin_schema >= b_schema
+                ):
+                    try:
+                        await other.send_json(
+                            {
+                                "type": "overlay_sync_push",
+                                "from_node": session.node_id,
+                                "bundle": bundle,
+                            }
+                        )
+                    except Exception:
+                        pass
+    elif cached and 0 < session.overlay_rev < cached_rev and session.plugin_schema >= int(cached.get("schema") or 1):
+        try:
+            await session.send_json(
+                {
+                    "type": "overlay_sync_push",
+                    "from_node": "account-cache",
+                    "bundle": cached,
+                }
+            )
+        except Exception:
+            pass
 
 _MOONLIGHT_JS_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
@@ -446,14 +697,56 @@ _MOONLIGHT_JS_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] 
     ),
 )
 
+_MOONLIGHT_STREAM_ICE_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "trickle_ice_flush_on_answer",
+        (
+            (
+                'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp})}',
+                'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp}),this.sendIceCandidates()}',
+            ),
+        ),
+    ),
+    (
+        "trickle_ice_fast_splice",
+        (
+            (
+                'onIceCandidate(e){var t;if(!e.candidate)return void(null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"));const n=e.candidate.toJSON().candidate;n&&this.pendingIceCandidates.push(n)}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;this.iceCandidateSendTimer=null,null!=this.iceCandidateSendTimer&&ys().clearTimeout(this.iceCandidateSendTimer);for(const t of this.pendingIceCandidates)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);if(this.location&&this.pendingIceCandidates.length>0){const e=this.pendingIceCandidates.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:e,response:"ignore"}),this.pendingIceCandidates=[]}"complete"!=this.peer.iceGatheringState&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,2e3))})}',
+                'onIceCandidate(e){var t;if(!e.candidate)return null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"),void(this.location&&this.pendingIceCandidates.length>0&&this.sendIceCandidates());const n=e.candidate.toJSON().candidate;n&&(this.pendingIceCandidates.push(n),this.location&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30)))}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;if(null!=this.iceCandidateSendTimer&&(ys().clearTimeout(this.iceCandidateSendTimer),this.iceCandidateSendTimer=null),this._iceSending)return;if(this.location&&this.pendingIceCandidates.length>0){this._iceSending=!0;const n=this.pendingIceCandidates.splice(0);for(const t of n)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);try{const t=n.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:t,response:"ignore"}),this._iceRetry=0}catch(t){this.pendingIceCandidates.unshift(...n),this._iceRetry=(this._iceRetry||0)+1,this._iceRetry<=5&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,300*this._iceRetry))}finally{this._iceSending=!1}this.location&&this.pendingIceCandidates.length>0&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}else!this.location&&"complete"!=this.peer.iceGatheringState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,150))})}',
+            ),
+        ),
+    ),
+    (
+        "stream_input_bridge",
+        (
+            (
+                "setControlStream(e){this.raiseAllKeys(),this.controlStream=e}",
+                "setControlStream(e){this.raiseAllKeys(),this.controlStream=e,window.__LP_STREAM_BRIDGE__={input:this,Ko,Mo,Co,Lo,Oo}}",
+            ),
+        ),
+    ),
+    (
+        "gamepad_auto_type",
+        (
+            (
+                'sendControllerAdd(e,t,n){this.controlStream?this.controlStream.send(new Mo.ControllerConnect({controllerNumber:e,ty:Co.Unknown,capabilities:n,supportedButtons:t})):d("Wait for the stream to start before adding a controller","error")}',
+                'sendControllerAdd(e,t,n){if(!this.controlStream)return void d("Wait for the stream to start before adding a controller","error");let r=Co.Unknown,o=n;try{const i=this.gamepads&&this.gamepads[e],s=i&&navigator.getGamepads?navigator.getGamepads()[i.gamepadIndex]:null,a=(s&&s.id?s.id:"").toLowerCase();a.includes("054c")||a.includes("dualsense")||a.includes("dualshock")||a.includes("wireless controller")||a.includes("playstation")?(r=Co.PlayStation,o=Object.assign({},n,{analogTriggers:!0,touchpad:!0,gyro:!0,accel:!0})):a.includes("057e")||a.includes("pro controller")||a.includes("joy-con")||a.includes("nintendo")?(r=Co.Nintendo,o=Object.assign({},n,{gyro:!0,accel:!0})):(a.includes("045e")||a.includes("xbox")||a.includes("xinput"))&&(r=Co.Xbox,o=Object.assign({},n,{analogTriggers:!0}))}catch(e){}this.controlStream.send(new Mo.ControllerConnect({controllerNumber:e,ty:r,capabilities:o,supportedButtons:t}))}',
+            ),
+        ),
+    ),
+)
+
 _PATCHED_JS_CACHE: collections.OrderedDict[str, tuple[bytes, str]] = collections.OrderedDict()
 _PATCHED_JS_CACHE_MAX = 12
 
 
 def _patch_moonlight_canvas_js_checked(js_txt: str, asset_name: str = "") -> tuple[str, list[str]]:
-    """Apply and verify all 4 WSS black-screen patch groups on moonlight-web stream.js / 478.js."""
+    """Apply and verify WSS black-screen + Trickle ICE patches on moonlight-web stream.js / 478.js."""
     missing: list[str] = []
-    for group_name, variants in _MOONLIGHT_JS_PATCH_GROUPS:
+    groups = list(_MOONLIGHT_JS_PATCH_GROUPS)
+    if asset_name.endswith("stream.js") or "sendIceCandidates()" in js_txt:
+        groups.extend(_MOONLIGHT_STREAM_ICE_PATCH_GROUPS)
+    for group_name, variants in groups:
         matched = False
         for old, new in variants:
             cnt = js_txt.count(old)
@@ -491,33 +784,24 @@ def _get_or_patch_moonlight_js_bytes(raw_body: bytes, asset_name: str = "") -> t
     return patched_bytes, etag
 
 
-async def handle_qos_defaults_js(_: web.Request) -> web.Response:
-    if not QOS_DEFAULTS_PATH.exists():
-        return web.Response(status=404, text="// qos_defaults.js missing")
+async def handle_peer_overlay_asset(request: web.Request) -> web.Response:
+    """Serve peer-cached modular plugin JS assets strictly for the logged-in user's legacy/older-schema nodes."""
+    u = current_user(request)
+    if not u:
+        return web.Response(status=401, text="// auth required")
+    fname = request.match_info.get("fname", "")
+    if not _SAFE_PLUGIN_FILE_RE.match(fname):
+        return web.Response(status=404, text="// unknown overlay module")
+    cached = _load_owner_overlay_cache(request.app, u["username"])
+    if not cached:
+        return web.Response(status=404, text="// no peer overlay bundle cached for account yet")
+    txt = (cached.get("files") or {}).get(fname)
+    if not isinstance(txt, str):
+        return web.Response(status=404, text="// module missing")
     return web.Response(
-        text=QOS_DEFAULTS_PATH.read_text(encoding="utf-8"),
+        text=txt,
         content_type="application/javascript",
-        headers={"Cache-Control": "no-cache"},
-    )
-
-
-async def handle_stats_hud_js(_: web.Request) -> web.Response:
-    if not STATS_HUD_PATH.exists():
-        return web.Response(status=404, text="// stats_hud.js missing")
-    return web.Response(
-        text=STATS_HUD_PATH.read_text(encoding="utf-8"),
-        content_type="application/javascript",
-        headers={"Cache-Control": "no-cache"},
-    )
-
-
-async def handle_touch_controls_js(_: web.Request) -> web.Response:
-    if not TOUCH_CTRL_PATH.exists():
-        return web.Response(status=404, text="// touch_controls.js missing")
-    return web.Response(
-        text=TOUCH_CTRL_PATH.read_text(encoding="utf-8"),
-        content_type="application/javascript",
-        headers={"Cache-Control": "no-cache"},
+        headers={"Cache-Control": "private, no-cache"},
     )
 
 
@@ -732,6 +1016,9 @@ async def handle_portal(request: web.Request) -> web.Response:
         t = tunnels.get(n["node_id"])
         online = bool(t and not t.closed and t.owner == u["username"])
         item["online"] = online
+        item["client_version"] = (t.client_version if (online and t) else "")
+        item["overlay_rev"] = (t.overlay_rev if (online and t) else 0)
+        item["bridge_port"] = ((t.web_port + 1) if (online and t and t.web_port) else 0)
         if online and t and t.lan_ip and t.web_port:
             same_pub, same_sub = _check_same_network(t.ip, t.lan_ip, viewer_ip)
             item["lan_ip"] = t.lan_ip
@@ -744,7 +1031,11 @@ async def handle_portal(request: web.Request) -> web.Response:
         nodes_out.append(item)
 
     nodes_out.sort(key=lambda x: (not x["online"], x.get("display_name", "")))
-    return _html_resp(request, render_portal(PORTAL_TITLE, u, nodes_out, lang=lang), lang)
+    return _html_resp(
+        request,
+        render_portal(PORTAL_TITLE, u, nodes_out, lang=lang, self_node_id=_verified_self_node(request)),
+        lang,
+    )
 
 
 async def handle_reset_my_token(request: web.Request) -> web.Response:
@@ -1025,6 +1316,19 @@ async def handle_tunnel_ws(request: web.Request) -> web.WebSocketResponse:
             session.web_port = wp
     except Exception:
         pass
+    session.client_version = str(hello.get("client_version", "")).strip()[:24]
+    try:
+        ov_rev = int(hello.get("overlay_rev", 0) or 0)
+        if 0 <= ov_rev <= 1_000_000:
+            session.overlay_rev = ov_rev
+    except Exception:
+        pass
+    try:
+        ps = int(hello.get("plugin_schema", 1) or 1)
+        if 1 <= ps <= 100:
+            session.plugin_schema = ps
+    except Exception:
+        pass
     tunnels[nid] = session
 
     await session.send_json(
@@ -1034,9 +1338,13 @@ async def handle_tunnel_ws(request: web.Request) -> web.WebSocketResponse:
             "node_id": nid,
             "display_name": node["display_name"],
             "url_prefix": node["url_prefix"],
+            "self_guard_secret": session.self_guard_secret,
             **_turn_payload(request),
         }
     )
+
+    if session.overlay_rev > 0:
+        asyncio.create_task(_coordinate_owner_overlay_sync(request.app, u["username"], session))
 
     try:
         async for msg in ws:
@@ -1096,9 +1404,75 @@ async def handle_node_proxy(request: web.Request) -> web.StreamResponse:
             content_type="text/plain",
         )
 
+    self_node = _verified_self_node(request)
+    if self_node and self_node == nid and _is_stream_endpoint(request.path):
+        if request.headers.get("Upgrade", "").lower() == "websocket" or "/api/" in request.path:
+            return web.json_response(
+                {
+                    "ok": False,
+                    "error": "self_stream_forbidden",
+                    "message": tr(lang, "self_block_desc"),
+                },
+                status=403,
+            )
+        return web.Response(
+            status=403,
+            text=_render_self_stream_blocked_html(lang, nid),
+            content_type="text/html",
+        )
+
     if request.headers.get("Upgrade", "").lower() == "websocket":
         return await _proxy_ws_over_tunnel(request, session)
     return await _proxy_http_over_tunnel(request, session)
+
+
+async def handle_self_guard_bind(request: web.Request) -> web.Response:
+    """Verify cryptographic self-identity proof from a local LumiNoxeClient and bind HttpOnly self-node cookie."""
+    u = current_user(request)
+    if not u:
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "invalid_payload"}, status=400)
+    nid = str(body.get("node_id") or "").strip()
+    proof = str(body.get("self_proof") or "").strip().lower()
+    try:
+        bucket = int(body.get("bucket") or 0)
+    except Exception:
+        return web.json_response({"ok": False, "error": "invalid_bucket"}, status=400)
+    if not nid or not NODE_ID_RE.match(nid) or not proof:
+        return web.json_response({"ok": False, "error": "invalid_params"}, status=400)
+    tunnels: dict[str, TunnelSession] = request.app["tunnels"]
+    session = tunnels.get(nid)
+    if not session or session.closed or session.owner != u["username"]:
+        return web.json_response({"ok": False, "error": "node_not_online"}, status=404)
+    now_bucket = int(time.time()) // 300
+    if abs(now_bucket - bucket) > 1:
+        return web.json_response({"ok": False, "error": "proof_expired"}, status=403)
+    expected = hmac.new(
+        session.self_guard_secret.encode("utf-8"),
+        f"self:{nid}:{bucket}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(expected, proof):
+        return web.json_response({"ok": False, "error": "invalid_self_proof"}, status=403)
+
+    resp = web.json_response({"ok": True, "bound_node": nid})
+    is_https = request.headers.get("X-Forwarded-Proto", request.scheme) == "https"
+    exp = int(time.time()) + 12 * 3600
+    resp.set_cookie(
+        SELF_NODE_COOKIE,
+        _sign_self_node(request.app["session_secret"], nid, exp),
+        max_age=12 * 3600,
+        httponly=True,
+        samesite="Lax",
+        secure=is_https,
+        path="/",
+    )
+    return resp
 
 
 async def handle_sunshine_redirect(request: web.Request) -> web.Response:
@@ -1148,20 +1522,8 @@ async def _tunnel_request_bytes(
     target: str,
     body: bytes = b"",
     headers: list[list[str]] | None = None,
+    timeout: float = 15.0,
 ) -> tuple[int, bytes]:
-    # Preempt older streams on the same account when starting a new WebRTC stream
-    is_webrtc_start = (
-        target == "web"
-        and request.method == "POST"
-        and request.path.rstrip("/").endswith("/host/stream/webrtc")
-    )
-    rtc_lease_key = ""
-    if is_webrtc_start:
-        rtc_lease_key = f"rtc:{session.node_id}:{uuid.uuid4().hex[:8]}"
-        await _acquire_stream_slot(
-            request.app, session.owner, rtc_lease_key, "webrtc", session.node_id, ttl_secs=30.0
-        )
-
     sid = uuid.uuid4().hex[:12]
     q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
     session.http_queues[sid] = q
@@ -1177,14 +1539,14 @@ async def _tunnel_request_bytes(
                 "body_b64": base64.b64encode(body).decode("ascii") if body else "",
             }
         )
-        kind, payload = await asyncio.wait_for(q.get(), timeout=15)
+        kind, payload = await asyncio.wait_for(q.get(), timeout=timeout)
         if kind != "head":
             return 502, b""
         status = int(payload["status"])
         resp_headers = payload.get("headers", [])
         chunks: list[bytes] = []
         while True:
-            ev, val = await asyncio.wait_for(q.get(), timeout=15)
+            ev, val = await asyncio.wait_for(q.get(), timeout=timeout)
             if ev == "chunk":
                 chunks.append(val)
             elif ev in ("end", "err"):
@@ -1238,6 +1600,75 @@ async def _kick_stream_entry(entry: dict[str, Any]) -> None:
                 pass
 
 
+def _record_kicked_claim(app: web.Application, claim_id: str, reason: str = "relay_limit") -> None:
+    if not claim_id:
+        return
+    kc: dict[str, tuple[float, str]] = app.setdefault("kicked_claims", {})
+    now = time.monotonic()
+    # Prune old tombstones (> 120s)
+    for old_c in [k for k, (ts, _) in kc.items() if now - ts > 120.0]:
+        kc.pop(old_c, None)
+    kc[claim_id] = (now, reason)
+
+
+async def _enforce_relay_limit(
+    app: web.Application,
+    username: str,
+    *,
+    keep_claim_id: str = "",
+    keep_node_id: str = "",
+) -> int:
+    """Enforce MAX_STREAMS_PER_USER ONLY across cloud-bandwidth-consuming relay/ws streams.
+    P2P (direct LAN/WAN WebRTC) streams consume zero cloud relay bandwidth and are NEVER evicted!
+    """
+    if MAX_STREAMS_PER_USER <= 0:
+        return 0
+    user_map = _prune_expired_streams(app, username)
+    now = time.monotonic()
+    # Group relay/ws entries by logical stream (node_id, claim_id or key).
+    # Fail-closed guard: any "pending" WebRTC slot that has NOT confirmed "p2p" within
+    # PENDING_TRANSPORT_GRACE_SECS (default 8s) is conservatively promoted to "relay"
+    # so hidden-HUD / throttled / legacy clients can never bypass cloud relay accounting.
+    groups: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+    for k, v in user_map.items():
+        tr = str(v.get("transport") or ("ws" if v.get("kind") == "ws" else "pending"))
+        if tr == "pending" and (now - float(v.get("started_at", now))) >= PENDING_TRANSPORT_GRACE_SECS:
+            tr = "relay"
+            v["transport"] = "relay"
+        if tr not in ("relay", "ws"):
+            continue
+        gid = (str(v.get("node_id") or ""), str(v.get("claim_id") or k))
+        groups.setdefault(gid, []).append((k, v))
+
+    if len(groups) <= MAX_STREAMS_PER_USER:
+        return 0
+
+    def _group_sort_key(item: tuple[tuple[str, str], list[tuple[str, dict[str, Any]]]]) -> tuple[int, int, float]:
+        (nid, cid), entries = item
+        is_keep = 1 if ((keep_claim_id and cid == keep_claim_id) or (not keep_claim_id and keep_node_id and nid == keep_node_id)) else 0
+        max_seq = max(int(e.get("seq", 0)) for _, e in entries)
+        max_ts = max(float(e.get("started_at", 0.0)) for _, e in entries)
+        return (is_keep, max_seq, max_ts)
+
+    ordered = sorted(groups.items(), key=_group_sort_key)
+    need_kick = len(ordered) - MAX_STREAMS_PER_USER
+    kicked = 0
+    for (old_nid, old_cid), entries in ordered[:need_kick]:
+        for old_k, old_entry in entries:
+            popped = user_map.pop(old_k, None)
+            if popped is not None:
+                await _kick_stream_entry(popped)
+                kicked += 1
+        if old_cid:
+            _record_kicked_claim(app, old_cid, "relay_limit")
+        # Also bump node_gen on the evicted node if it had no claim_id (legacy)
+        meta_key = (username, old_nid)
+        cur_m = app["stream_owner_meta"].get(meta_key)
+        if cur_m and (not old_cid or cur_m.get("claim_id") == old_cid):
+            app["stream_owner_meta"].pop(meta_key, None)
+    return kicked
+
+
 async def _acquire_stream_slot(
     app: web.Application,
     username: str,
@@ -1248,34 +1679,102 @@ async def _acquire_stream_slot(
     ws_client: web.WebSocketResponse | None = None,
     session: TunnelSession | None = None,
     sid: str = "",
-) -> int:
-    """Register a new stream slot; if account limit is reached, preempt (close) the oldest active stream(s)."""
-    gens: dict[str, int] = app["stream_gen"]
-    new_gen = gens.get(username, 0) + 1
-    gens[username] = new_gen
+    claim_id: str = "",
+    tab_id: str = "",
+    device_id: str = "",
+    v_ip: str = "",
+    transport: str = "",
+) -> tuple[int, int, str]:
+    """Register a stream slot:
+    - Per-node (username, node_id): newer explicit request ALWAYS preempts older stream on the SAME host (Sunshine limit).
+    - Cross-node (same account, different hosts): P2P streams are unlimited; ONLY cloud-relay (TURN/WSS) streams
+      are capped by MAX_STREAMS_PER_USER, with newer relay requests preempting older relay streams.
+    """
+    node_key = (username, node_id)
+    gens: dict[tuple[str, str], int] = app["stream_gen"]
+    latest_meta: dict[tuple[str, str], dict[str, Any]] = app["stream_owner_meta"]
+    cur_meta = latest_meta.get(node_key)
+    cur_gen = int(gens.get(node_key, 0))
 
+    reusing_claim = bool(
+        claim_id
+        and cur_meta
+        and cur_meta.get("claim_id") == claim_id
+        and int(cur_meta.get("gen", 0)) == cur_gen
+        and cur_gen > 0
+    )
+    if reusing_claim:
+        new_gen = cur_gen
+        eff_claim_id = claim_id
+        seq = int(cur_meta.get("seq", 0)) if cur_meta else 0
+    else:
+        new_gen = cur_gen + 1
+        gens[node_key] = new_gen
+        seq = int(app.get("stream_seq", 0)) + 1
+        app["stream_seq"] = seq
+        eff_claim_id = claim_id
+        latest_meta[node_key] = {
+            "gen": new_gen,
+            "seq": seq,
+            "claim_id": eff_claim_id,
+            "tab_id": tab_id,
+            "device_id": device_id,
+            "node_id": node_id,
+            "ip": v_ip,
+            "claimed_at": time.monotonic(),
+        }
+
+    eff_transport = transport or ("ws" if kind == "ws" else "pending")
     kicked = 0
     all_map: dict[str, dict[str, dict[str, Any]]] = app["active_streams"]
     user_map = _prune_expired_streams(app, username)
-    if MAX_STREAMS_PER_USER > 0 and len(user_map) >= MAX_STREAMS_PER_USER:
-        ordered = sorted(user_map.items(), key=lambda kv: float(kv[1].get("started_at", 0.0)))
-        need_kick = len(user_map) - MAX_STREAMS_PER_USER + 1
-        for old_k, old_entry in ordered[:need_kick]:
-            user_map.pop(old_k, None)
+
+    # 1. Per-node preemption: kick any older/different stream targeting the SAME host (node_id)
+    same_node_old = [
+        k
+        for k, v in user_map.items()
+        if v.get("node_id") == node_id
+        and (
+            (eff_claim_id and v.get("claim_id") != eff_claim_id)
+            or int(v.get("gen", 0)) < new_gen
+        )
+    ]
+    for old_k in same_node_old:
+        old_entry = user_map.pop(old_k, None)
+        if old_entry is not None:
+            if old_entry.get("claim_id"):
+                _record_kicked_claim(app, str(old_entry["claim_id"]), "same_node")
             await _kick_stream_entry(old_entry)
             kicked += 1
 
+    # Replace placeholder claim slot on the same claim_id so each logical stream holds 1 clean entry
+    if reusing_claim and eff_claim_id:
+        placeholder_key = f"claim:{node_id}:{eff_claim_id}"
+        if placeholder_key != stream_key:
+            user_map.pop(placeholder_key, None)
+
     all_map.setdefault(username, {})[stream_key] = {
         "kind": kind,
+        "transport": eff_transport,
         "node_id": node_id,
         "gen": new_gen,
+        "seq": seq,
+        "claim_id": eff_claim_id,
+        "tab_id": tab_id or (cur_meta.get("tab_id", "") if cur_meta else ""),
         "started_at": time.monotonic(),
         "expires_at": (time.monotonic() + ttl_secs) if ttl_secs is not None else None,
         "ws_client": ws_client,
         "session": session,
         "sid": sid,
     }
-    return kicked
+
+    # 2. Cross-node cloud-relay limit: ONLY enforce when this stream is confirmed cloud-relay (TURN/WSS)
+    if eff_transport in ("relay", "ws"):
+        kicked += await _enforce_relay_limit(
+            app, username, keep_claim_id=eff_claim_id, keep_node_id=node_id
+        )
+
+    return kicked, new_gen, eff_claim_id
 
 
 def _release_stream_slot(app: web.Application, username: str, stream_key: str) -> None:
@@ -1283,6 +1782,47 @@ def _release_stream_slot(app: web.Application, username: str, stream_key: str) -
     user_map = all_map.get(username)
     if user_map:
         user_map.pop(stream_key, None)
+
+
+async def handle_node_stream_claim(request: web.Request) -> web.Response:
+    """Explicit button-click stream claim: atomically increments per-node generation and preempts older stream on this node."""
+    u = current_user(request)
+    if not u:
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    nid = request.match_info["node_id"]
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    uname = u["username"]
+    tab_id = str(body.get("tab_id") or "").strip()[:64]
+    device_id = str(body.get("device_id") or "").strip()[:64]
+    v_ip = client_ip(request)
+    claim_id = uuid.uuid4().hex[:16]
+    lease_key = f"claim:{nid}:{claim_id}"
+    kicked, new_gen, eff_claim_id = await _acquire_stream_slot(
+        request.app,
+        uname,
+        lease_key,
+        "webrtc",
+        nid,
+        ttl_secs=45.0,
+        claim_id=claim_id,
+        tab_id=tab_id,
+        device_id=device_id,
+        v_ip=v_ip,
+        transport="pending",
+    )
+    return web.json_response(
+        {
+            "ok": True,
+            "gen": new_gen,
+            "claim_id": eff_claim_id,
+            "kicked": kicked,
+        }
+    )
 
 
 async def handle_node_stream_lease(request: web.Request) -> web.Response:
@@ -1298,35 +1838,94 @@ async def handle_node_stream_lease(request: web.Request) -> web.Response:
         body = {}
     uname = u["username"]
     client_gen = int(body.get("gen") or 0)
+    claim_id = str(body.get("claim_id") or "").strip()[:64]
     tab_id = str(body.get("tab_id") or "").strip()[:64]
     device_id = str(body.get("device_id") or "").strip()[:64]
+    raw_transport = str(body.get("transport") or "").strip().lower()
+    transport = raw_transport if raw_transport in ("p2p", "relay", "ws") else ""
     v_ip = client_ip(request)
-    cur_gen = int(request.app["stream_gen"].get(uname, 0))
-    latest_meta: dict[str, dict[str, Any]] = request.app["stream_owner_meta"]
-    cur_meta = latest_meta.get(uname)
 
-    # First heartbeat for the current generation binds (tab_id, device_id, ip)
-    if tab_id and (not cur_meta or cur_meta.get("gen", 0) < cur_gen):
-        cur_meta = {"gen": cur_gen, "tab_id": tab_id, "device_id": device_id, "ip": v_ip}
-        latest_meta[uname] = cur_meta
+    node_key = (uname, nid)
+    cur_gen = int(request.app["stream_gen"].get(node_key, 0))
+    latest_meta: dict[tuple[str, str], dict[str, Any]] = request.app["stream_owner_meta"]
+    cur_meta = latest_meta.get(node_key)
 
-    if MAX_STREAMS_PER_USER > 0:
-        # Older generation -> kicked unless it is the exact same tab reloading
-        if client_gen > 0 and cur_gen > client_gen:
-            if not (tab_id and cur_meta and cur_meta.get("tab_id") == tab_id):
-                return web.json_response({"ok": True, "kicked": True, "gen": cur_gen})
-        # Same generation but different tab_id on same or different device -> older tab kicked
-        if tab_id and cur_meta and cur_meta.get("gen") == cur_gen and cur_meta.get("tab_id") and cur_meta.get("tab_id") != tab_id:
-            return web.json_response({"ok": True, "kicked": True, "gen": cur_gen})
+    # 0. Check if this specific claim was explicitly evicted (by same-node takeover or cross-node cloud relay limit)
+    kicked_claims: dict[str, tuple[float, str]] = request.app.get("kicked_claims") or {}
+    if claim_id and claim_id in kicked_claims:
+        _, k_reason = kicked_claims[claim_id]
+        return web.json_response({"ok": True, "kicked": True, "reason": k_reason, "gen": cur_gen})
+
+    if cur_gen > 0:
+        # 1. Per-node check: an older generation on THIS node can NEVER hijack cur_gen — ALWAYS kicked!
+        if client_gen > 0 and client_gen < cur_gen:
+            return web.json_response({"ok": True, "kicked": True, "reason": "same_node", "gen": cur_gen})
+        # 2. Verify ownership of THIS node's current generation
+        if cur_meta and int(cur_meta.get("gen", 0)) == cur_gen:
+            owner_claim = str(cur_meta.get("claim_id") or "")
+            owner_tab = str(cur_meta.get("tab_id") or "")
+            if claim_id and owner_claim and claim_id != owner_claim:
+                return web.json_response({"ok": True, "kicked": True, "reason": "same_node", "gen": cur_gen})
+            if owner_tab and tab_id and tab_id != owner_tab:
+                return web.json_response({"ok": True, "kicked": True, "reason": "same_node", "gen": cur_gen})
+            if owner_claim and not claim_id and (not owner_tab or tab_id != owner_tab):
+                return web.json_response({"ok": True, "kicked": True, "reason": "same_node", "gen": cur_gen})
+            if not owner_tab and tab_id and (client_gen == 0 or client_gen == cur_gen):
+                cur_meta["tab_id"] = tab_id
+                if device_id:
+                    cur_meta["device_id"] = device_id
+                cur_meta["ip"] = v_ip
+        elif tab_id and (client_gen == 0 or client_gen == cur_gen):
+            cur_meta = {
+                "gen": cur_gen,
+                "seq": int(request.app.get("stream_seq", 0)),
+                "claim_id": claim_id,
+                "tab_id": tab_id,
+                "device_id": device_id,
+                "node_id": nid,
+                "ip": v_ip,
+            }
+            latest_meta[node_key] = cur_meta
 
     user_map = _prune_expired_streams(request.app, uname)
     renewed = 0
     now = time.monotonic()
     for info in user_map.values():
         if info.get("kind") == "webrtc" and info.get("node_id") == nid:
+            if claim_id and info.get("claim_id") and info.get("claim_id") != claim_id:
+                continue
             info["expires_at"] = now + 30.0
+            if transport:
+                info["transport"] = transport
             renewed += 1
-    return web.json_response({"ok": True, "kicked": False, "renewed": renewed, "gen": cur_gen})
+
+    # 3. Always evaluate account-wide cloud-relay limit when this stream reports relay/ws
+    #    OR when any pending slot has aged past PENDING_TRANSPORT_GRACE_SECS.
+    #    (Newest relay wins & kicks older relay; confirmed P2P streams are NEVER touched!)
+    has_aged_pending = any(
+        str(info.get("transport") or "pending") == "pending"
+        and (now - float(info.get("started_at", now))) >= PENDING_TRANSPORT_GRACE_SECS
+        for info in user_map.values()
+    )
+    if transport in ("relay", "ws") or has_aged_pending:
+        await _enforce_relay_limit(
+            request.app, uname, keep_claim_id=claim_id if transport in ("relay", "ws") else "", keep_node_id=nid if transport in ("relay", "ws") else ""
+        )
+        # Re-check whether THIS stream itself was just evicted after aging out as unverified pending
+        if claim_id and claim_id in (request.app.get("kicked_claims") or {}):
+            _, k_reason = request.app["kicked_claims"][claim_id]
+            return web.json_response({"ok": True, "kicked": True, "reason": k_reason, "gen": cur_gen})
+
+    return web.json_response(
+        {
+            "ok": True,
+            "kicked": False,
+            "renewed": renewed,
+            "gen": cur_gen,
+            "transport": transport or "pending",
+            "claim_id": str((cur_meta or {}).get("claim_id") or claim_id),
+        }
+    )
 
 
 async def handle_node_stream_release(request: web.Request) -> web.Response:
@@ -1334,8 +1933,26 @@ async def handle_node_stream_release(request: web.Request) -> web.Response:
     if not u:
         return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
     nid = request.match_info["node_id"]
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    claim_id = str(body.get("claim_id") or "").strip()[:64]
+    tab_id = str(body.get("tab_id") or "").strip()[:64]
     user_map = _prune_expired_streams(request.app, u["username"])
-    to_del = [k for k, v in user_map.items() if v.get("kind") == "webrtc" and v.get("node_id") == nid]
+    to_del = []
+    for k, v in user_map.items():
+        if v.get("kind") != "webrtc" or v.get("node_id") != nid:
+            continue
+        # Only release slots belonging to THIS claim_id / tab_id so a kicked old tab closing
+        # NEVER accidentally wipes the newly active winning stream!
+        if claim_id and v.get("claim_id") and v.get("claim_id") != claim_id:
+            continue
+        if not claim_id and tab_id and v.get("tab_id") and v.get("tab_id") != tab_id:
+            continue
+        to_del.append(k)
     for k in to_del:
         user_map.pop(k, None)
     return web.json_response({"ok": True, "released": len(to_del)})
@@ -1360,8 +1977,38 @@ async def handle_node_lan_info(request: web.Request) -> web.Response:
             "same_public_ip": same_pub,
             "same_lan_subnet": same_sub,
             "host_nat": session.nat_type or "unknown",
+            "host_ipv6": bool(session.has_ipv6),
         }
     )
+
+
+async def handle_node_game_mode_post(request: web.Request) -> web.Response:
+    """Toggle Game Mode (Win32 IME suppression) on the controlled host via its WSS tunnel."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    try:
+        req_data = await request.json()
+    except Exception:
+        req_data = {}
+    if not isinstance(req_data, dict):
+        return web.json_response({"ok": False, "error": "invalid_payload"}, status=400)
+    enabled = bool(req_data.get("enabled", False))
+    neutralize_mouse = bool(req_data.get("neutralize_mouse", True))
+    try:
+        ttl_sec = max(5.0, min(60.0, float(req_data.get("ttl_sec", 30.0) or 30.0)))
+    except Exception:
+        ttl_sec = 30.0
+    try:
+        await session.send_json(
+            {"type": "game_mode", "enabled": enabled, "ttl_sec": ttl_sec, "neutralize_mouse": neutralize_mouse}
+        )
+    except Exception:
+        return web.json_response({"ok": False, "error": "tunnel_send_failed"}, status=502)
+    return web.json_response({"ok": True, "enabled": enabled, "ttl_sec": ttl_sec, "neutralize_mouse": neutralize_mouse})
 
 
 async def handle_node_gamepad_get(request: web.Request) -> web.Response:
@@ -1422,6 +2069,349 @@ async def handle_node_gamepad_post(request: web.Request) -> web.Response:
     if str(data.get("status", "")).lower() != "true":
         return web.json_response({"ok": False, "error": "sunshine_rejected"}, status=502)
     return web.json_response({"ok": True, "gamepad": gp, "sunshine_gamepad": sun_gp})
+
+
+def _parse_sunshine_bool(val: Any, default: bool = True) -> bool:
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return default
+    s = str(val).strip().lower()
+    if s in ("true", "1", "enabled", "yes", "on"):
+        return True
+    if s in ("false", "0", "disabled", "no", "off"):
+        return False
+    return default
+
+
+def _parse_sunshine_int(val: Any, default: int = 0) -> int:
+    try:
+        return int(float(val))
+    except Exception:
+        return default
+
+
+async def _sunshine_get_json(session: TunnelSession, path: str, timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
+    try:
+        status, raw = await _tunnel_request_bytes(session, "GET", path, target="sunshine_auth", timeout=timeout)
+    except Exception:
+        return 0, {}
+    if status != 200:
+        return status, {}
+    try:
+        obj = json.loads(raw.decode("utf-8", errors="ignore"))
+        return status, obj if isinstance(obj, dict) else {}
+    except Exception:
+        return status, {}
+
+
+_SUNSHINE_PREP_MODES = {"no_operation", "ensure_active", "ensure_primary", "ensure_only_display", "ensure_secondary"}
+_SUNSHINE_RES_MODES = {"automatic", "no_operation", "manual"}
+_SUNSHINE_HDR_PREP_MODES = {"automatic", "no_operation"}
+_SUNSHINE_RC_MODES = {"vbr", "cbr"}
+_SUNSHINE_MIC_BACKENDS = {"auto", "vb_cable", "usbip_experimental", "disabled"}
+_SUNSHINE_GAMEPAD_MODES = {"auto", "x360", "ds4", "ds5", "xone", "switch"}
+
+
+async def handle_node_sunshine_coupled_get(request: web.Request) -> web.Response:
+    """Aggregate coupled Foundation Sunshine settings + live hardware/audio/mic/VDD/session status."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+
+    (
+        (st_cfg, cfg),
+        (_, gp),
+        (_, aud),
+        (_, mic),
+        (_, vdd),
+        (_, sess),
+        (_, sysinfo),
+    ) = await asyncio.gather(
+        _sunshine_get_json(session, "/api/config", timeout=6.0),
+        _sunshine_get_json(session, "/api/gamepad/config", timeout=4.0),
+        _sunshine_get_json(session, "/api/audio/devices", timeout=4.0),
+        _sunshine_get_json(session, "/api/microphone/status", timeout=4.0),
+        _sunshine_get_json(session, "/api/vdd/status", timeout=4.0),
+        _sunshine_get_json(session, "/api/runtime/sessions", timeout=4.0),
+        _sunshine_get_json(session, "/api/runtime/system", timeout=4.0),
+    )
+    if st_cfg in (403, 404):
+        return web.json_response({"ok": False, "error": "client_upgrade_required"}, status=501)
+    if st_cfg == 401:
+        return web.json_response({"ok": False, "error": "sunshine_auth_failed"}, status=502)
+    if st_cfg != 200 or not cfg:
+        return web.json_response({"ok": False, "error": f"sunshine_http_{st_cfg or 'unreachable'}"}, status=502)
+
+    render_devices = []
+    for dev in (aud.get("render") or []):
+        if isinstance(dev, dict) and dev.get("name"):
+            render_devices.append(
+                {
+                    "id": str(dev.get("id") or ""),
+                    "name": str(dev.get("name") or ""),
+                    "default": bool(dev.get("default")),
+                    "state": str(dev.get("state") or ""),
+                    "virtual": dev.get("virtual"),
+                }
+            )
+
+    active_sessions = []
+    for s in (sess.get("sessions") or []):
+        if isinstance(s, dict):
+            active_sessions.append(
+                {
+                    "session_id": s.get("session_id"),
+                    "app_name": str(s.get("app_name") or ""),
+                    "codec": str(s.get("codec") or ""),
+                    "bitrate": _parse_sunshine_int(s.get("bitrate"), 0),
+                    "measured_bitrate_kbps": _parse_sunshine_int(s.get("measured_bitrate_kbps"), 0),
+                    "fps": _parse_sunshine_int(s.get("fps"), 0),
+                    "width": _parse_sunshine_int(s.get("width"), 0),
+                    "height": _parse_sunshine_int(s.get("height"), 0),
+                    "enable_hdr": bool(s.get("enable_hdr")),
+                    "state": str(s.get("state") or ""),
+                }
+            )
+
+    gpu_name = str(sysinfo.get("gpu_name") or "")
+    if not gpu_name:
+        adapters = cfg.get("adapters") or []
+        if isinstance(adapters, list) and adapters and isinstance(adapters[0], dict):
+            gpu_name = str(adapters[0].get("name") or "")
+
+    return web.json_response(
+        {
+            "ok": True,
+            "sunshine_version": str(cfg.get("version") or ""),
+            "platform": str(cfg.get("platform") or ""),
+            "gpu_name": gpu_name,
+            "gpu_percent": sysinfo.get("gpu_percent"),
+            "active_encoder": str(cfg.get("active_encoder") or cfg.get("encoder") or ""),
+            "active_hevc_mode": _parse_sunshine_int(cfg.get("active_hevc_mode"), 0),
+            "active_av1_mode": _parse_sunshine_int(cfg.get("active_av1_mode"), 0),
+            "config": {
+                "max_bitrate": _parse_sunshine_int(cfg.get("max_bitrate"), 0),
+                "hevc_mode": _parse_sunshine_int(cfg.get("hevc_mode"), 0),
+                "av1_mode": _parse_sunshine_int(cfg.get("av1_mode"), 0),
+                "hdr_prep": str(cfg.get("hdr_prep") or "automatic"),
+                "display_device_prep": str(cfg.get("display_device_prep") or "no_operation"),
+                "resolution_change": str(cfg.get("resolution_change") or "automatic"),
+                "refresh_rate_change": str(cfg.get("refresh_rate_change") or "automatic"),
+                "nvenc_rate_control": str(cfg.get("nvenc_rate_control") or "vbr").lower(),
+                "fec_percentage": _parse_sunshine_int(cfg.get("fec_percentage"), 20),
+                "stream_audio": _parse_sunshine_bool(cfg.get("stream_audio"), True),
+                "audio_sink": str(cfg.get("audio_sink") or ""),
+                "stream_mic": _parse_sunshine_bool(cfg.get("stream_mic"), True),
+                "microphone_redirect_backend": str(cfg.get("microphone_redirect_backend") or "auto"),
+            },
+            "gamepad": {
+                "gamepad": str(gp.get("gamepad") or cfg.get("gamepad") or "auto").lower(),
+                "motion_as_ds4": _parse_sunshine_bool(gp.get("motion_as_ds4"), True),
+                "touchpad_as_ds4": _parse_sunshine_bool(gp.get("touchpad_as_ds4"), True),
+            },
+            "audio_devices": render_devices,
+            "mic_status": {
+                "component_available": bool(mic.get("component_available")),
+                "online": bool(mic.get("online")),
+                "state": str(mic.get("state") or "unknown"),
+                "active_backend": str(mic.get("active_backend") or ""),
+                "error_code": str(mic.get("error_code") or ""),
+            },
+            "vdd_status": {
+                "installed": bool(vdd.get("installed")),
+                "running": bool(vdd.get("running")),
+                "monitor_active": bool(vdd.get("monitor_active")),
+                "state": str(vdd.get("state") or "unknown"),
+            },
+            "active_sessions": active_sessions,
+        }
+    )
+
+
+async def handle_node_sunshine_coupled_post(request: web.Request) -> web.Response:
+    """Safely read-modify-write whitelisted coupled settings to Foundation Sunshine."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    try:
+        req_data = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
+    if not isinstance(req_data, dict):
+        return web.json_response({"ok": False, "error": "invalid_payload"}, status=400)
+
+    cfg_in = req_data.get("config")
+    gp_in = req_data.get("gamepad")
+    updated_cfg: list[str] = []
+    updated_gp: list[str] = []
+
+    if isinstance(cfg_in, dict) and cfg_in:
+        updates: dict[str, Any] = {}
+        if "max_bitrate" in cfg_in:
+            updates["max_bitrate"] = max(0, min(200000, _parse_sunshine_int(cfg_in["max_bitrate"], 0)))
+        if "hevc_mode" in cfg_in:
+            v = _parse_sunshine_int(cfg_in["hevc_mode"], 0)
+            if v in (0, 1, 2, 3):
+                updates["hevc_mode"] = v
+        if "av1_mode" in cfg_in:
+            v = _parse_sunshine_int(cfg_in["av1_mode"], 0)
+            if v in (0, 1, 2, 3):
+                updates["av1_mode"] = v
+        if "hdr_prep" in cfg_in:
+            v = str(cfg_in["hdr_prep"]).strip()
+            if v in _SUNSHINE_HDR_PREP_MODES:
+                updates["hdr_prep"] = v
+        if "display_device_prep" in cfg_in:
+            v = str(cfg_in["display_device_prep"]).strip()
+            if v in _SUNSHINE_PREP_MODES:
+                updates["display_device_prep"] = v
+        if "resolution_change" in cfg_in:
+            v = str(cfg_in["resolution_change"]).strip()
+            if v in _SUNSHINE_RES_MODES:
+                updates["resolution_change"] = v
+        if "refresh_rate_change" in cfg_in:
+            v = str(cfg_in["refresh_rate_change"]).strip()
+            if v in _SUNSHINE_RES_MODES:
+                updates["refresh_rate_change"] = v
+        if "nvenc_rate_control" in cfg_in:
+            v = str(cfg_in["nvenc_rate_control"]).strip().lower()
+            if v in _SUNSHINE_RC_MODES:
+                updates["nvenc_rate_control"] = v
+        if "fec_percentage" in cfg_in:
+            updates["fec_percentage"] = max(0, min(80, _parse_sunshine_int(cfg_in["fec_percentage"], 20)))
+        if "stream_audio" in cfg_in:
+            updates["stream_audio"] = _parse_sunshine_bool(cfg_in["stream_audio"], True)
+        if "audio_sink" in cfg_in:
+            updates["audio_sink"] = str(cfg_in["audio_sink"] or "")[:240]
+        if "stream_mic" in cfg_in:
+            updates["stream_mic"] = _parse_sunshine_bool(cfg_in["stream_mic"], True)
+        if "microphone_redirect_backend" in cfg_in:
+            v = str(cfg_in["microphone_redirect_backend"]).strip()
+            if v in _SUNSHINE_MIC_BACKENDS:
+                updates["microphone_redirect_backend"] = v
+
+        if updates:
+            st_cur, cur_cfg = await _sunshine_get_json(session, "/api/config", timeout=6.0)
+            if st_cur == 401:
+                return web.json_response({"ok": False, "error": "sunshine_auth_failed"}, status=502)
+            if st_cur != 200 or not cur_cfg:
+                return web.json_response({"ok": False, "error": f"sunshine_read_failed_{st_cur}"}, status=502)
+            merged = dict(cur_cfg)
+            for k, val in updates.items():
+                # Preserve existing Sunshine wire type when matching existing key
+                if isinstance(cur_cfg.get(k), str) and isinstance(val, bool):
+                    merged[k] = "enabled" if val else "disabled"
+                elif isinstance(cur_cfg.get(k), str) and isinstance(val, int):
+                    merged[k] = str(val)
+                else:
+                    merged[k] = val
+            body = json.dumps(merged, ensure_ascii=False).encode("utf-8")
+            try:
+                st_post, raw_post = await _tunnel_request_bytes(
+                    session,
+                    "POST",
+                    "/api/config",
+                    target="sunshine_auth",
+                    body=body,
+                    headers=[["Content-Type", "application/json"]],
+                    timeout=8.0,
+                )
+            except asyncio.TimeoutError:
+                return web.json_response({"ok": False, "error": "timeout"}, status=504)
+            if st_post != 200:
+                return web.json_response({"ok": False, "error": f"sunshine_config_http_{st_post}"}, status=502)
+            try:
+                resp_obj = json.loads(raw_post.decode("utf-8", errors="ignore"))
+            except Exception:
+                resp_obj = {}
+            if resp_obj and str(resp_obj.get("status", "true")).lower() == "false":
+                return web.json_response(
+                    {"ok": False, "error": str(resp_obj.get("error") or "sunshine_rejected")}, status=502
+                )
+            updated_cfg = sorted(updates.keys())
+
+    if isinstance(gp_in, dict) and gp_in:
+        gp_updates: dict[str, Any] = {}
+        if "gamepad" in gp_in:
+            gv = str(gp_in["gamepad"]).strip().lower()
+            gv = GAMEPAD_MODE_TO_SUNSHINE.get(gv, gv)
+            if gv in _SUNSHINE_GAMEPAD_MODES:
+                gp_updates["gamepad"] = gv
+        for bk in ("motion_as_ds4", "touchpad_as_ds4", "ds4_back_as_touchpad_click"):
+            if bk in gp_in:
+                gp_updates[bk] = _parse_sunshine_bool(gp_in[bk], True)
+        if gp_updates:
+            st_gp, cur_gp = await _sunshine_get_json(session, "/api/gamepad/config", timeout=4.0)
+            merged_gp = {k: v for k, v in cur_gp.items() if k != "status"} if st_gp == 200 else {}
+            merged_gp.update(gp_updates)
+            try:
+                st_post, _ = await _tunnel_request_bytes(
+                    session,
+                    "POST",
+                    "/api/gamepad/config",
+                    target="sunshine_auth",
+                    body=json.dumps(merged_gp, ensure_ascii=False).encode("utf-8"),
+                    headers=[["Content-Type", "application/json"]],
+                    timeout=6.0,
+                )
+            except asyncio.TimeoutError:
+                return web.json_response({"ok": False, "error": "timeout"}, status=504)
+            if st_post != 200:
+                return web.json_response({"ok": False, "error": f"sunshine_gamepad_http_{st_post}"}, status=502)
+            updated_gp = sorted(gp_updates.keys())
+
+    return web.json_response(
+        {
+            "ok": True,
+            "updated_config": updated_cfg,
+            "updated_gamepad": updated_gp,
+        }
+    )
+
+
+async def handle_node_sunshine_stop_session(request: web.Request) -> web.Response:
+    """Stop active Sunshine streaming session(s) cleanly from pre-stream UI."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    try:
+        st, _ = await _tunnel_request_bytes(
+            session,
+            "POST",
+            "/api/runtime/sessions/stop",
+            target="sunshine_auth",
+            body=b"{}",
+            headers=[["Content-Type", "application/json"]],
+            timeout=6.0,
+        )
+    except asyncio.TimeoutError:
+        return web.json_response({"ok": False, "error": "timeout"}, status=504)
+    if st != 200:
+        try:
+            st, _ = await _tunnel_request_bytes(
+                session,
+                "POST",
+                "/api/apps/close",
+                target="sunshine_auth",
+                body=b"{}",
+                headers=[["Content-Type", "application/json"]],
+                timeout=6.0,
+            )
+        except asyncio.TimeoutError:
+            return web.json_response({"ok": False, "error": "timeout"}, status=504)
+    if st != 200:
+        return web.json_response({"ok": False, "error": f"sunshine_http_{st}"}, status=502)
+    return web.json_response({"ok": True})
 
 
 async def _fetch_sunshine_sessions(session: TunnelSession) -> tuple[int, list[dict[str, Any]]]:
@@ -1608,8 +2598,18 @@ async def _proxy_http_over_tunnel(
     rtc_lease_key = ""
     if is_webrtc_start:
         rtc_lease_key = f"rtc:{session.node_id}:{uuid.uuid4().hex[:8]}"
+        req_claim_id = str(request.headers.get("X-LP-Stream-Claim") or "").strip()[:64]
+        req_tab_id = str(request.headers.get("X-LP-Stream-Tab") or "").strip()[:64]
         await _acquire_stream_slot(
-            request.app, session.owner, rtc_lease_key, "webrtc", session.node_id, ttl_secs=30.0
+            request.app,
+            session.owner,
+            rtc_lease_key,
+            "webrtc",
+            session.node_id,
+            ttl_secs=30.0,
+            claim_id=req_claim_id,
+            tab_id=req_tab_id,
+            v_ip=client_ip(request),
         )
 
     sid = uuid.uuid4().hex[:12]
@@ -1627,6 +2627,8 @@ async def _proxy_http_over_tunnel(
         if target == "web" and kl == "authorization" and v.lstrip().lower().startswith("basic "):
             # Strip stale browser HTTP Basic Auth headers so moonlight-web never throws AuthorizationNotBearer
             continue
+        if kl in ("x-lp-stream-claim", "x-lp-stream-tab"):
+            continue
         if kl == "cookie":
             cleaned = _strip_hub_cookie(v)
             if cleaned:
@@ -1635,6 +2637,9 @@ async def _proxy_http_over_tunnel(
         fwd_headers.append([k, v])
     fwd_headers.append(["X-Forwarded-Host", request.host])
     fwd_headers.append(["X-Forwarded-Proto", request.headers.get("X-Forwarded-Proto", request.scheme)])
+    self_node_hdr = _verified_self_node(request)
+    if self_node_hdr:
+        fwd_headers.append(["X-LP-Self-Node", self_node_hdr])
 
     body = await request.read()
     try:
@@ -1728,20 +2733,59 @@ async def _proxy_http_over_tunnel(
             elif not ce and (is_stream_html or "text/html" in ct or not ct):
                 try:
                     html_txt = raw_body.decode("utf-8")
-                    inject = ""
-                    if "qos_defaults.js" not in html_txt:
-                        inject += QOS_DEFAULTS_TAG
-                    if is_stream_html:
-                        if "stats_hud.js" not in html_txt:
-                            inject += STATS_HUD_TAG
-                        if "touch_controls.js" not in html_txt:
-                            inject += TOUCH_CTRL_TAG
-                    if inject:
+                    # Modular plugin-schema-matching clients serve their own ./lp-overlay/*.js directly!
+                    # Bridge legacy (overlay_rev == 0) OR older-schema clients seamlessly using the account's latest cached plugin bundle!
+                    cached = _load_owner_overlay_cache(request.app, session.owner)
+                    c_schema = int(cached.get("schema") or 1) if cached else 1
+                    c_rev = int(cached.get("overlay_rev") or 1) if cached else 0
+                    need_hub_bridge = bool(
+                        cached
+                        and (
+                            session.overlay_rev <= 0
+                            or (session.plugin_schema < c_schema and c_rev > session.overlay_rev)
+                        )
+                    )
+                    if need_hub_bridge and cached:
+                        html_txt = re.sub(
+                            r'<script\s+data-lp-meta="1">.*?</script>'
+                            r'|<script\s+src="\./lp-overlay/[a-z0-9][a-z0-9_-]{0,47}\.js(?:\?[^"]*)?"\s*></script>',
+                            "",
+                            html_txt,
+                            flags=re.DOTALL,
+                        )
+                        mods = sorted(
+                            (cached.get("modules") or []),
+                            key=lambda m: int(m.get("order", 100)),
+                        )
+                        meta_mods = [
+                            {
+                                "id": str(m.get("id") or m["file"][:-3]),
+                                "file": str(m["file"]),
+                                "scope": str(m.get("scope") or "stream"),
+                                "core": bool(m.get("core", False)),
+                                "sig": str(m.get("sha256") or "")[:4],
+                                "size": int(m.get("size") or 0),
+                            }
+                            for m in mods
+                        ]
+                        ver_meta = (
+                            f'<script data-lp-meta="1">'
+                            f'window.__LP_CLIENT_VERSION__={json.dumps(session.client_version or "1.0.1")};'
+                            f'window.__LP_OVERLAY_REV__={c_rev};'
+                            f'window.__LP_PLUGIN_MANIFEST__={json.dumps(meta_mods, ensure_ascii=False)};'
+                            f'</script>'
+                        )
+                        scopes = ("all", "stream") if is_stream_html else ("all", "index")
+                        inject = ver_meta + "".join(
+                            f'<script src="/lp-assets/{m["file"]}?v={c_rev}"></script>'
+                            for m in mods
+                            if m.get("scope") in scopes and f'/lp-assets/{m["file"]}' not in html_txt
+                        )
                         if "</head>" in html_txt:
                             html_txt = html_txt.replace("</head>", inject + "</head>", 1)
                         else:
                             html_txt = inject + html_txt
-                    raw_body = html_txt.encode("utf-8")
+                        raw_body = html_txt.encode("utf-8")
                 except Exception:
                     pass
             out_resp = web.Response(status=status_code, reason=payload.get("reason", ""), body=raw_body)
@@ -1817,8 +2861,18 @@ async def _proxy_ws_over_tunnel(
     rtc_lease_key = ""
     if is_webrtc_start:
         rtc_lease_key = f"rtc:{session.node_id}:{uuid.uuid4().hex[:8]}"
+        req_claim_id = str(request.headers.get("X-LP-Stream-Claim") or "").strip()[:64]
+        req_tab_id = str(request.headers.get("X-LP-Stream-Tab") or "").strip()[:64]
         await _acquire_stream_slot(
-            request.app, session.owner, rtc_lease_key, "webrtc", session.node_id, ttl_secs=30.0
+            request.app,
+            session.owner,
+            rtc_lease_key,
+            "webrtc",
+            session.node_id,
+            ttl_secs=30.0,
+            claim_id=req_claim_id,
+            tab_id=req_tab_id,
+            v_ip=client_ip(request),
         )
 
     sid = uuid.uuid4().hex[:12]
@@ -1841,6 +2895,9 @@ async def _proxy_ws_over_tunnel(
         fwd_headers.append(["Cookie", cleaned_cookie])
     if "Origin" in request.headers:
         fwd_headers.append(["Origin", request.headers["Origin"]])
+    self_node_hdr = _verified_self_node(request)
+    if self_node_hdr:
+        fwd_headers.append(["X-LP-Self-Node", self_node_hdr])
     protocols = [p.strip() for p in request.headers.get("Sec-WebSocket-Protocol", "").split(",") if p.strip()]
 
     try:
@@ -1869,6 +2926,8 @@ async def _proxy_ws_over_tunnel(
         await ws_client.prepare(request)
         if is_ws_video:
             ws_slot_key = f"ws:{sid}"
+            ws_claim_id = str(request.query.get("lp_claim") or request.headers.get("X-LP-Stream-Claim") or "").strip()[:64]
+            ws_tab_id = str(request.query.get("lp_tab") or request.headers.get("X-LP-Stream-Tab") or "").strip()[:64]
             await _acquire_stream_slot(
                 request.app,
                 session.owner,
@@ -1879,6 +2938,9 @@ async def _proxy_ws_over_tunnel(
                 ws_client=ws_client,
                 session=session,
                 sid=sid,
+                claim_id=ws_claim_id,
+                tab_id=ws_tab_id,
+                v_ip=client_ip(request),
             )
 
         async def client_to_tunnel() -> None:
@@ -1993,23 +3055,30 @@ def create_app() -> web.Application:
     app["tunnels"] = {}
     app["active_streams"] = {}
     app["stream_gen"] = {}
+    app["stream_seq"] = 0
     app["stream_owner_meta"] = {}
+    app["kicked_claims"] = {}
+    app["overlay_cache"] = {}
     app.on_startup.append(_on_startup)
     app.on_shutdown.append(_on_shutdown)
 
     app.router.add_get("/lp-api/health", handle_health)
-    app.router.add_get("/lp-assets/qos_defaults.js", handle_qos_defaults_js)
-    app.router.add_get("/lp-assets/stats_hud.js", handle_stats_hud_js)
-    app.router.add_get("/lp-assets/touch_controls.js", handle_touch_controls_js)
+    app.router.add_post("/lp-api/self-guard/bind", handle_self_guard_bind)
+    app.router.add_get("/lp-assets/{fname}", handle_peer_overlay_asset)
     app.router.add_post("/lp-api/register", handle_register_node)
     app.router.add_post("/lp-api/sync-password", handle_sync_password)
     app.router.add_post("/lp-api/me/reset-token", handle_reset_my_token)
     app.router.add_post("/lp-api/nodes/{node_id}/delete", handle_delete_node)
     app.router.add_get("/lp-api/nodes/{node_id}/lan-info", handle_node_lan_info)
+    app.router.add_post("/lp-api/nodes/{node_id}/stream-claim", handle_node_stream_claim)
     app.router.add_post("/lp-api/nodes/{node_id}/stream-lease", handle_node_stream_lease)
     app.router.add_post("/lp-api/nodes/{node_id}/stream-release", handle_node_stream_release)
     app.router.add_get("/lp-api/nodes/{node_id}/gamepad", handle_node_gamepad_get)
     app.router.add_post("/lp-api/nodes/{node_id}/gamepad", handle_node_gamepad_post)
+    app.router.add_post("/lp-api/nodes/{node_id}/game-mode", handle_node_game_mode_post)
+    app.router.add_get("/lp-api/nodes/{node_id}/sunshine/coupled", handle_node_sunshine_coupled_get)
+    app.router.add_post("/lp-api/nodes/{node_id}/sunshine/coupled", handle_node_sunshine_coupled_post)
+    app.router.add_post("/lp-api/nodes/{node_id}/sunshine/stop-session", handle_node_sunshine_stop_session)
     app.router.add_get("/lp-api/nodes/{node_id}/bitrate", handle_node_bitrate_get)
     app.router.add_post("/lp-api/nodes/{node_id}/bitrate", handle_node_bitrate_post)
     app.router.add_get("/lp-tunnel", handle_tunnel_ws)

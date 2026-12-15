@@ -4,6 +4,26 @@
 
 All notable changes to LumiNoxe are documented in this file.
 
+## [v1.0.3] - 2026-12-16
+
+### Added
+- **Modular Frontend Plugin Runtime & Same-Account Lossless Peer Sync (`schema=2`, `r77`)**: Decoupled all frontend enhancements (`plugin_core`, `qos_defaults`, `sunshine_sync`, `stats_hud`, `cursor_hide`, `game_mode`, `gyro_motion`, `touch_controls`) into a client-hosted modular bundle with an in-app Plugin Manager, per-button micro-serial badges (`#xxxx` / `↑xxxx`), client version badges, and automatic lossless distribution across all nodes under the same account.
+- **Unified Game Mode (3D Infinite Turning + Dual-End IME Lock + Local-First Mouse Feel)**:
+  - Reliable Pointer Lock + `MouseMoveRelative` 360° infinite turning via the single **Game Mode** button (`Ctrl+Alt+L` hotkey, or `Relative` mouse mode), with fullscreen `keyboard.lock()`, Promise/cooldown verification, and `mousedown` + `click` re-lock fallback.
+  - Local-first mouse feel (Plan A): preserves local OS/touchpad curve (`Local OS` vs `Raw Input`), removes browser window-size distortion with 1:1 sub-pixel scaling (`0.20×–3.00×`), and neutralizes remote host Windows mouse acceleration (`SystemParametersInfoW` in-memory only, auto-restored).
+  - Dual-end IME suppression (local browser `TEXT_INPUT_TYPE_NONE` + local/remote Win32 `_WinImeLocker`).
+- **Deep Foundation Sunshine Integration (`sunshine_sync`)**: Seamlessly merges deduplicated Sunshine encoder, bitrate, audio, microphone, and gamepad settings into Moonlight Web's native pre-stream panel (2-column desktop layout with `?` tooltips) over both WAN and LAN (`:8092` local bridge with automatic firewall rule).
+- **Refactored Sidebar Shell & Long-Press `Esc` Trigger**: Independent stream-edge-anchored floating trigger handle (`#lp-sidebar-handle`), 550ms long-press `Esc` to open sidebar cleanly without leaking `Esc`, full sidebar mouse/wheel event isolation (zero click pass-through in fullscreen Game Mode), and permanent hiding of obsolete legacy buttons.
+- **Motion & Gyro Passthrough (`gyro_motion`)**: Phone gyroscope + WebHID PS4/PS5/Switch controller gyro passthrough with player/world/local space modes, calibration, and mouse/stick mapping.
+- **Hide Local Cursor (`cursor_hide`) & Self-Stream Guard**: Default-hidden local cursor on stream canvas (auto-restored on sidebar/popups/outside window) and low-level local + remote self-stream prevention.
+- **Click-Only Stream Takeover & P2P Exemption**: Requires explicit click to request/take over a stream (F5 refresh never hijacks), newer request preempts older stream, P2P direct streams across different hosts are exempt from cloud relay caps, and hidden-HUD real-time ICE monitoring detects P2P→TURN fallback in <100ms.
+- **One-Shot Zero-Extra-Tap Fullscreen**: Enters fullscreen once synchronously on stream launch (same-document host iframe) without re-forcing fullscreen after exit.
+
+### Fixed
+- WebRTC P2P / IPv6 / Trickle ICE immediate candidate flush (`setAnswer` 0ms + 30ms batching + retry), accurate W3C `transport.selectedCandidatePairId` HUD reporting (`P2P(v6)` / `P2P(srflx)` / `TURN(relay)`), and single-interface `coturn` `relay-ip` binding.
+- Fixed client startup `app_base_dir` import bug, Sunshine API `403` (`Origin`/`Referer` headers), Windows touchscreen false-positive `IS_TOUCH` gating desktop Pointer Lock, and non-admin disabling of the `SYSTEM` boot service checkbox.
+- Unmodified upstream Foundation Sunshine binaries preserved 100% intact for lossless future Sunshine upgrades.
+
 ## [v1.0.1] - 2026-12-14
 
 ### Added

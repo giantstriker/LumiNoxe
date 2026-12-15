@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -34,6 +35,30 @@ def _pump(prefix: str, stream) -> None:
             pass
 
 
+def _detect_primary_ipv4(fallback_target: str = "1.1.1.1") -> str:
+    """Return the primary non-loopback host IPv4 used for outbound routing (avoids Docker bridges)."""
+    env_ip = (os.environ.get("TURN_RELAY_IP") or "").strip()
+    if env_ip:
+        return env_ip
+    for target in (fallback_target, "1.1.1.1", "8.8.8.8"):
+        if not target:
+            continue
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((target, 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+        except Exception:
+            pass
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+    return ""
+
+
 def _resolve_coturn_conf() -> Path:
     custom = Path("/etc/luminoxe/turnserver.conf")
     if custom.is_file():
@@ -51,20 +76,31 @@ def _resolve_coturn_conf() -> Path:
     turn_pass = os.environ.get("TURN_PASS", "").strip()
     turn_min = os.environ.get("TURN_MIN_PORT", "49160").strip()
     turn_max = os.environ.get("TURN_MAX_PORT", "49200").strip()
+    relay_ip = _detect_primary_ipv4(public_host)
 
-    conf = (
-        f"listening-port={turn_port}\n"
-        f"external-ip={public_host}\n"
-        f"realm={turn_realm}\n"
-        f"fingerprint\n"
-        f"lt-cred-mech\n"
-        f"user={turn_user}:{turn_pass}\n"
-        f"min-port={turn_min}\n"
-        f"max-port={turn_max}\n"
-        f"no-multicast-peers\n"
-        f"no-cli\n"
-        f"total-quota=40\n"
+    lines = [
+        f"listening-port={turn_port}",
+    ]
+    if relay_ip:
+        lines.append(f"relay-ip={relay_ip}")
+        lines.append(f"external-ip={public_host}/{relay_ip}")
+        _emit("coturn", f"Bound explicit relay-ip={relay_ip} (external-ip={public_host}/{relay_ip})")
+    else:
+        lines.append(f"external-ip={public_host}")
+    lines.extend(
+        [
+            f"realm={turn_realm}",
+            "fingerprint",
+            "lt-cred-mech",
+            f"user={turn_user}:{turn_pass}",
+            f"min-port={turn_min}",
+            f"max-port={turn_max}",
+            "no-multicast-peers",
+            "no-cli",
+            "total-quota=40",
+        ]
     )
+    conf = "\n".join(lines) + "\n"
     conf_path = Path("/tmp/turnserver.conf")
     conf_path.write_text(conf, encoding="utf-8")
     return conf_path

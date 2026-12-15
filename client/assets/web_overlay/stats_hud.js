@@ -4,16 +4,49 @@
   window.__LP_STATS_HUD__ = true;
 
   // 1. Intercept RTCPeerConnection before stream.js runs so we can read real WebRTC telemetry
+  //    and detect P2P <-> TURN candidate-pair switches in real time even when HUD is hidden!
   const pcs = new Set();
   window.__LP_RTCPCS__ = pcs;
+  let onRtcTransportChanged = null;
+  const attachIceTransportWatch = (pc) => {
+    try {
+      const bindIce = (iceTr) => {
+        if (!iceTr || iceTr.__lpIceWatched) return;
+        iceTr.__lpIceWatched = true;
+        if (typeof iceTr.addEventListener === "function") {
+          iceTr.addEventListener("selectedcandidatepairchange", () => {
+            if (typeof onRtcTransportChanged === "function") onRtcTransportChanged();
+          });
+          iceTr.addEventListener("statechange", () => {
+            if (typeof onRtcTransportChanged === "function") onRtcTransportChanged();
+          });
+        }
+      };
+      if (typeof pc.getReceivers === "function") {
+        for (const r of pc.getReceivers()) {
+          if (r && r.transport && r.transport.iceTransport) bindIce(r.transport.iceTransport);
+        }
+      }
+      if (pc.sctp && pc.sctp.transport && pc.sctp.transport.iceTransport) {
+        bindIce(pc.sctp.transport.iceTransport);
+      }
+    } catch (_e) {}
+  };
   const OrigRTC = window.RTCPeerConnection;
   if (typeof OrigRTC === "function") {
     function WrappedRTC(...args) {
       const pc = new OrigRTC(...args);
       pcs.add(pc);
       pc.addEventListener("connectionstatechange", () => {
+        attachIceTransportWatch(pc);
         if (pc.connectionState === "closed") pcs.delete(pc);
+        else if (typeof onRtcTransportChanged === "function") onRtcTransportChanged();
       });
+      pc.addEventListener("iceconnectionstatechange", () => {
+        attachIceTransportWatch(pc);
+        if (typeof onRtcTransportChanged === "function") onRtcTransportChanged();
+      });
+      pc.addEventListener("track", () => attachIceTransportWatch(pc));
       return pc;
     }
     WrappedRTC.prototype = OrigRTC.prototype;
@@ -169,10 +202,73 @@
     } catch (_e) {}
   }
 
-  // 1d. Single-window enforcement:
-  //     - BroadcastChannel immediately closes older tabs in the same browser (0ms, works for WSS & WebRTC)
-  //     - Per-tab sessionStorage tab_id + persistent device_id + server IP/gen check kicks cross-browser/cross-device
-  //       old windows while allowing same-tab refresh / mode-switch seamlessly.
+  let detectedStreamTransport = "";
+  let triggerLeaseNow = null;
+
+  // Standalone lightweight transport probe (works 100% independently of HUD visibility / plugin toggle!)
+  async function probeTransportKind() {
+    try {
+      const pc = pickActivePC();
+      if (pc && typeof pc.getStats === "function" && pc.connectionState !== "closed") {
+        const stats = await pc.getStats();
+        let selectedPairId = "";
+        let transportId = "";
+        let activePair = null;
+        stats.forEach((rep) => {
+          if (rep.type === "inbound-rtp" && (rep.kind === "video" || rep.mediaType === "video") && rep.transportId) {
+            transportId = rep.transportId;
+          }
+        });
+        if (transportId) {
+          const tr = stats.get(transportId);
+          if (tr && tr.selectedCandidatePairId) selectedPairId = tr.selectedCandidatePairId;
+        }
+        if (!selectedPairId) {
+          stats.forEach((rep) => {
+            if (rep.type === "transport" && rep.selectedCandidatePairId) selectedPairId = rep.selectedCandidatePairId;
+          });
+        }
+        if (selectedPairId) activePair = stats.get(selectedPairId) || null;
+        if (!activePair) {
+          stats.forEach((rep) => {
+            if (rep.type === "candidate-pair" && rep.state === "succeeded" && rep.nominated) activePair = rep;
+          });
+        }
+        if (activePair) {
+          const lc = stats.get(activePair.localCandidateId);
+          const rc = stats.get(activePair.remoteCandidateId);
+          const lt = lc && lc.candidateType ? String(lc.candidateType) : "";
+          const rt = rc && rc.candidateType ? String(rc.candidateType) : "";
+          if (lt === "relay" || rt === "relay") return "relay";
+          if (lt || rt) return "p2p";
+        }
+      }
+    } catch (_pe) {}
+    if (wsMetrics.openCount > 0) return "ws";
+    return "";
+  }
+
+  let transportCheckScheduled = false;
+  onRtcTransportChanged = () => {
+    if (transportCheckScheduled || window.__LP_KICKED__) return;
+    transportCheckScheduled = true;
+    setTimeout(async () => {
+      transportCheckScheduled = false;
+      const tr = await probeTransportKind();
+      if (tr && tr !== detectedStreamTransport) {
+        detectedStreamTransport = tr;
+        if (typeof triggerLeaseNow === "function") {
+          try { triggerLeaseNow(); } catch (_e) {}
+        }
+      }
+    }, 60);
+  };
+
+  // 1d. Single-host / cloud-relay-only preemption:
+  //     - NEVER claims or kicks until explicit user click completes (window.__LP_STREAM_CLAIM_READY__).
+  //     - Same host (nodeId): new click ALWAYS kicks older stream (Sunshine supports 1 stream per host).
+  //     - Across DIFFERENT hosts: P2P (LAN/WAN direct) is unlimited; ONLY cloud-relay (TURN/WSS) counts
+  //       toward the per-account cloud bandwidth cap.
   (function initStreamLeaseLifecycle() {
     const m = location.pathname.match(/^\/n\/([^/]+)\//);
     if (!m) return;
@@ -184,83 +280,219 @@
       ? crypto.randomUUID()
       : (Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10));
 
-    let tabId = "";
-    let deviceId = "";
-    try {
-      tabId = sessionStorage.getItem("lp_stream_tab_id_v1") || "";
-      if (!tabId) {
-        tabId = randId();
-        sessionStorage.setItem("lp_stream_tab_id_v1", tabId);
-      }
-      deviceId = localStorage.getItem("lp_stream_device_id_v1") || "";
-      if (!deviceId) {
-        deviceId = randId();
-        localStorage.setItem("lp_stream_device_id_v1", deviceId);
-      }
-    } catch (_se) {
-      tabId = randId();
-      deviceId = tabId;
-    }
+    const claimInfo = window.__LP_STREAM_CLAIM_INFO__ || {
+      tabId: randId(),
+      deviceId: (function () {
+        try {
+          let d = localStorage.getItem("lp_stream_device_id_v1") || "";
+          if (!d) { d = randId(); localStorage.setItem("lp_stream_device_id_v1", d); }
+          return d;
+        } catch (_e) { return randId(); }
+      })(),
+      claimId: "",
+      gen: 0,
+      claimed: false,
+    };
 
-    const triggerKicked = (via) => {
+    const forceCloseLocalTransports = () => {
+      try {
+        for (const pc of pcs) {
+          try { pc.close(); } catch (_pe) {}
+        }
+      } catch (_e1) {}
+      try {
+        const br = window.__LP_STREAM_BRIDGE__;
+        if (br && br.stream && typeof br.stream.stop === "function") {
+          Promise.resolve(br.stream.stop()).catch(() => {});
+        }
+      } catch (_e2) {}
+    };
+
+    const renderFallbackKickedOverlay = (reason) => {
+      if (document.getElementById("lp-kicked-overlay") || document.getElementById("lp-bg-card")?.classList.contains("open")) {
+        return;
+      }
+      const l = detectLang();
+      const isRelay = reason === "relay_limit";
+      const tx = {
+        "zh-CN": {
+          t: isRelay ? "⚠ 云端中转名额已被新连接接管" : "⚠ 当前电脑已被新的串流申请接管",
+          s: isRelay
+            ? "另一台设备已发起新的云端中转（TURN/WSS）串流，账号同时仅保留 1 路云端中转（P2P 直连不限）。"
+            : "当前电脑已在其他窗口或设备发起了新的串流申请，本连接已自动断开。如需切回，请点击下方按钮重新申请。",
+          back: "← 返回应用列表",
+          reclaim: "▶ 重新申请并接管串流",
+        },
+        "zh-TW": {
+          t: isRelay ? "⚠ 雲端中繼名額已被新連線接管" : "⚠ 目前電腦已被新的串流申請接管",
+          s: isRelay
+            ? "另一台裝置已發起新的雲端中繼（TURN/WSS）串流，帳號同時僅保留 1 路雲端中繼（P2P 直連不限）。"
+            : "目前電腦已在其他視窗或裝置發起新的串流申請，本連線已自動中斷。如需切回，請點擊下方按鈕重新申請。",
+          back: "← 返回應用列表",
+          reclaim: "▶ 重新申請並接管串流",
+        },
+        en: {
+          t: isRelay ? "⚠ Cloud Relay Slot Taken Over" : "⚠ Host Stream Taken Over",
+          s: isRelay
+            ? "Another device started a cloud-relayed (TURN/WSS) stream. Only 1 cloud relay stream is allowed per account (direct P2P is unlimited)."
+            : "A newer stream request was started for this host on another tab or device, so this older session was closed.",
+          back: "← Back to Apps",
+          reclaim: "▶ Request & Take Over Stream",
+        },
+        ja: {
+          t: isRelay ? "⚠ クラウド中継枠が引き継がれました" : "⚠ このPCの配信が引き継がれました",
+          s: isRelay
+            ? "別端末で新しいクラウド中継（TURN/WSS）配信が開始されました（P2P直結は台数無制限です）。"
+            : "このPCに対して別のウィンドウまたは端末から新しい配信申請が開始されたため、この接続は終了しました。",
+          back: "← アプリ一覧へ戻る",
+          reclaim: "▶ 再申請して配信を引き継ぐ",
+        },
+      }[l] || {
+        t: "⚠ Taken Over by New Stream",
+        s: "A newer stream request replaced this session.",
+        back: "← Back to Apps",
+        reclaim: "▶ Request & Take Over Stream",
+      };
+      const ov = document.createElement("div");
+      ov.id = "lp-kicked-overlay";
+      ov.setAttribute("data-lp-popup", "1");
+      ov.className = "open";
+      ov.style.cssText =
+        "position:fixed;inset:0;z-index:10096;display:flex;align-items:center;justify-content:center;" +
+        "background:rgba(2,6,23,0.82);backdrop-filter:blur(8px);padding:20px;color:#f8fafc;" +
+        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;cursor:auto !important;";
+      ov.innerHTML =
+        `<div style="max-width:460px;width:100%;background:#0f172a;border:1px solid rgba(251,191,36,0.45);border-radius:16px;padding:24px;text-align:center;box-shadow:0 24px 64px rgba(0,0,0,0.65);">` +
+        `<h3 style="margin:0 0 10px;font-size:18px;color:#fde68a;">${tx.t}</h3>` +
+        `<p style="margin:0 0 18px;font-size:13.5px;line-height:1.6;color:#cbd5e1;">${tx.s}</p>` +
+        `<div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">` +
+        `<button type="button" id="lpk-back" style="padding:9px 16px;border-radius:9px;border:1px solid rgba(148,163,184,0.35);background:#1e293b;color:#e2e8f0;font-size:13.5px;font-weight:600;cursor:pointer;">${tx.back}</button>` +
+        `<button type="button" id="lpk-go" style="padding:9px 18px;border-radius:9px;border:1px solid #38bdf8;background:#0284c7;color:#fff;font-size:13.5px;font-weight:700;cursor:pointer;">${tx.reclaim}</button>` +
+        `</div></div>`;
+      ov.querySelector("#lpk-back").addEventListener("click", () => {
+        try {
+          if (window.top && window.top !== window && window.top.location.origin === location.origin) {
+            window.parent.postMessage({ type: "lp-close-stream-frame" }, location.origin);
+            return;
+          }
+        } catch (_e) {}
+        location.replace("./");
+      });
+      ov.querySelector("#lpk-go").addEventListener("click", () => {
+        try {
+          if (typeof window.__LP_GRANT_STREAM_CLICK__ === "function") {
+            window.__LP_GRANT_STREAM_CLICK__("reclaim_btn", nodeId);
+          }
+          if (typeof window.__LP_ENTER_ONESHOT_FS__ === "function") {
+            window.__LP_ENTER_ONESHOT_FS__();
+          }
+        } catch (_e) {}
+        location.reload();
+      });
+      (document.body || document.documentElement).appendChild(ov);
+    };
+
+    const triggerKicked = (via, reason) => {
       if (window.__LP_KICKED__) return;
       window.__LP_KICKED__ = true;
-      diag.record("stream_kicked", { via });
+      window.__LP_KICK_REASON__ = reason || "same_node";
+      diag.record("stream_kicked", { via, reason: window.__LP_KICK_REASON__ });
+      forceCloseLocalTransports();
       if (typeof window.__LP_ON_KICKED__ === "function") {
-        try { window.__LP_ON_KICKED__(); } catch (_ke) {}
+        try { window.__LP_ON_KICKED__(window.__LP_KICK_REASON__); } catch (_ke) {}
+      } else {
+        renderFallbackKickedOverlay(window.__LP_KICK_REASON__);
       }
     };
 
-    // Instant 0ms same-browser multi-window preemption via BroadcastChannel
-    try {
-      if (typeof BroadcastChannel !== "undefined") {
-        const bc = new BroadcastChannel("lp_stream_tab_lock");
-        bc.onmessage = (ev) => {
-          const msg = ev && ev.data;
-          if (msg && msg.type === "claim" && msg.tabId && msg.tabId !== tabId) {
-            triggerKicked("same_browser_new_tab");
-          }
-        };
-        bc.postMessage({ type: "claim", tabId, nodeId, ts: Date.now() });
-      }
-    } catch (_bce) {}
+    const startLeaseAfterClaim = (info) => {
+      const activeInfo = info || claimInfo;
+      let myGen = Number(activeInfo.gen || 0) || 0;
+      let myClaimId = String(activeInfo.claimId || "");
+      const myTabId = String(activeInfo.tabId || claimInfo.tabId);
+      const myDeviceId = String(activeInfo.deviceId || claimInfo.deviceId);
 
-    let myGen = 0;
-    const pollLease = () => {
-      if (window.__LP_KICKED__) return;
-      const pc = pickActivePC();
-      if (!pc || pc.connectionState !== "connected") return;
-      fetch(leaseUrl, {
-        method: "POST",
-        credentials: "same-origin",
-        keepalive: true,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ gen: myGen, tab_id: tabId, device_id: deviceId }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (!d || !d.ok) return;
-          if (d.kicked) {
-            triggerKicked("webrtc_lease");
-          } else if (!myGen && d.gen) {
-            myGen = Number(d.gen) || 0;
-          }
-        })
-        .catch(() => {});
-    };
-    setInterval(pollLease, 5000);
-    setTimeout(pollLease, 1500);
-    const releaseNow = () => {
+      // Instant 0ms same-browser preemption ONLY when targeting the SAME host (nodeId)!
+      // Streaming DIFFERENT hosts in two tabs via P2P is fully allowed!
       try {
-        if (navigator.sendBeacon) {
-          navigator.sendBeacon(releaseUrl, new Blob(["1"], { type: "text/plain" }));
-        } else {
-          fetch(releaseUrl, { method: "POST", credentials: "same-origin", keepalive: true }).catch(() => {});
+        if (typeof BroadcastChannel !== "undefined") {
+          const bc = new BroadcastChannel("lp_stream_tab_lock");
+          bc.onmessage = (ev) => {
+            const msg = ev && ev.data;
+            if (!msg || msg.type !== "claim") return;
+            if (msg.nodeId && nodeId && msg.nodeId !== nodeId) return;
+            if (msg.claimId && myClaimId && msg.claimId !== myClaimId) {
+              triggerKicked("same_browser_new_claim", "same_node");
+            } else if (msg.tabId && msg.tabId !== myTabId) {
+              triggerKicked("same_browser_new_tab", "same_node");
+            }
+          };
         }
-      } catch (_e) {}
+      } catch (_bce) {}
+
+      const pollLease = async () => {
+        if (window.__LP_KICKED__) return;
+        // Always probe real transport BEFORE posting lease so hidden/disabled HUD still tracks P2P <-> TURN!
+        try {
+          const tr = await probeTransportKind();
+          if (tr) detectedStreamTransport = tr;
+        } catch (_pt) {}
+        if (window.__LP_KICKED__) return;
+        fetch(leaseUrl, {
+          method: "POST",
+          credentials: "same-origin",
+          keepalive: true,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            gen: myGen,
+            claim_id: myClaimId,
+            tab_id: myTabId,
+            device_id: myDeviceId,
+            transport: detectedStreamTransport,
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (!d || !d.ok) return;
+            if (d.kicked) {
+              triggerKicked("webrtc_lease", d.reason || "same_node");
+            } else {
+              if (!myGen && d.gen) myGen = Number(d.gen) || 0;
+              if (!myClaimId && d.claim_id) myClaimId = String(d.claim_id);
+            }
+          })
+          .catch(() => {});
+      };
+      triggerLeaseNow = pollLease;
+      setInterval(pollLease, 2500);
+      setTimeout(pollLease, 1200);
+
+      const releaseNow = () => {
+        if (window.__LP_KICKED__ || !activeInfo.claimed) return;
+        const payload = JSON.stringify({ claim_id: myClaimId, tab_id: myTabId });
+        try {
+          if (navigator.sendBeacon) {
+            navigator.sendBeacon(releaseUrl, new Blob([payload], { type: "application/json" }));
+          } else {
+            fetch(releaseUrl, {
+              method: "POST",
+              credentials: "same-origin",
+              keepalive: true,
+              headers: { "Content-Type": "application/json" },
+              body: payload,
+            }).catch(() => {});
+          }
+        } catch (_e) {}
+      };
+      window.addEventListener("pagehide", releaseNow);
+      window.addEventListener("beforeunload", releaseNow);
     };
-    window.addEventListener("pagehide", releaseNow);
-    window.addEventListener("beforeunload", releaseNow);
+
+    if (window.__LP_STREAM_CLAIM_READY__ && typeof window.__LP_STREAM_CLAIM_READY__.then === "function") {
+      window.__LP_STREAM_CLAIM_READY__.then(startLeaseAfterClaim).catch(() => {});
+    } else {
+      startLeaseAfterClaim(claimInfo);
+    }
   })();
 
   // 2. 4-language labels matching LumiNoxe Hub cookie / browser locale
@@ -298,6 +530,7 @@
       natOpen: "公网",
       natCone: "圆锥",
       natSym: "对称(NAT4)",
+      natLan: "局域网",
       natBlocked: "受限",
       natUnknown: "检测中",
     },
@@ -325,6 +558,7 @@
       natOpen: "公網",
       natCone: "圓錐",
       natSym: "對稱(NAT4)",
+      natLan: "區網",
       natBlocked: "受限",
       natUnknown: "檢測中",
     },
@@ -352,6 +586,7 @@
       natOpen: "Open",
       natCone: "Cone",
       natSym: "Sym(NAT4)",
+      natLan: "LAN",
       natBlocked: "Blocked",
       natUnknown: "...",
     },
@@ -379,6 +614,7 @@
       natOpen: "公開",
       natCone: "コーン",
       natSym: "対称(NAT4)",
+      natLan: "LAN",
       natBlocked: "制限",
       natUnknown: "検出中",
     },
@@ -457,20 +693,32 @@
   let pingInFlight = false;
   let natStarted = false;
   let localNatType = "unknown";
+  let localHasV6 = false;
   let hostNatType = "unknown";
+  let hostHasV6 = false;
+  let lastLoggedRoute = "";
 
-  function labelNat(kind) {
-    if (kind === "open") return T.natOpen;
-    if (kind === "cone") return T.natCone;
-    if (kind === "symmetric") return T.natSym;
-    if (kind === "blocked") return T.natBlocked;
-    return T.natUnknown;
+  function isGlobalIpv6(ip) {
+    if (!ip || ip.indexOf(":") === -1) return false;
+    const low = ip.toLowerCase().replace(/^\[|\]$/g, "");
+    if (low === "::1" || low.startsWith("fe80:") || low.startsWith("fc") || low.startsWith("fd") || low.startsWith("::ffff:")) return false;
+    return /^[23][0-9a-f]{0,3}:/.test(low);
+  }
+
+  function labelNat(kind, hasV6) {
+    let base = T.natUnknown;
+    if (kind === "open") base = T.natOpen;
+    else if (kind === "cone") base = T.natCone;
+    else if (kind === "symmetric") base = T.natSym;
+    else if (kind === "lan") base = T.natLan;
+    else if (kind === "blocked") base = T.natBlocked;
+    return hasV6 && kind !== "lan" ? `${base}+v6` : base;
   }
 
   function startNatDetectionOnce() {
     if (natStarted) return;
     natStarted = true;
-    // 1. Fetch controlled PC's NAT type from Hub (skipped on direct local LAN URL)
+    // 1. Fetch controlled PC's NAT type & IPv6 status from Hub (skipped on direct local LAN URL)
     const m = location.pathname.match(/^\/n\/([^/]+)\//);
     const isLan = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$)/i.test(location.hostname || "");
     if (m && !isLan) {
@@ -480,36 +728,43 @@
       })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
-          if (d && d.ok && d.host_nat) hostNatType = String(d.host_nat);
+          if (d && d.ok) {
+            if (d.host_nat) hostNatType = String(d.host_nat);
+            if (typeof d.host_ipv6 === "boolean") hostHasV6 = d.host_ipv6;
+          }
         })
         .catch(() => {});
     } else if (isLan) {
-      hostNatType = "open";
+      hostNatType = "lan";
     }
-    // 2. Probe controlling browser's NAT type via dual-STUN srflx port comparison
+    // 2. Probe controlling browser's NAT type via multi-STUN srflx comparison (grouped by local socket raddr:rport)
     try {
       const RTC = OrigRTC || window.RTCPeerConnection;
       if (typeof RTC !== "function") return;
       const pc = new RTC({
         iceServers: [
           { urls: "stun:stun.miwifi.com:3478" },
-          { urls: "stun:stun.qq.com:3478" },
           { urls: "stun:stun.cloudflare.com:3478" },
+          { urls: "stun:stun.l.google.com:19302" },
         ],
       });
       pc.createDataChannel("nat");
-      const srflxPairs = new Set();
-      const srflxPorts = new Set();
-      let hostPublic = false;
+      const srflxByLocal = new Map();
+      let totalSrflx = 0;
+      let hostPublicV4 = false;
       let finished = false;
       const finish = () => {
         if (finished) return;
         finished = true;
         try { pc.close(); } catch (_e) {}
-        if (hostPublic) localNatType = "open";
-        else if (srflxPorts.size > 1) localNatType = "symmetric";
-        else if (srflxPairs.size >= 1) localNatType = "cone";
-        else localNatType = "blocked";
+        let sym = false;
+        srflxByLocal.forEach((ports) => {
+          if (ports.size > 1) sym = true;
+        });
+        if (hostPublicV4) localNatType = "open";
+        else if (sym) localNatType = "symmetric";
+        else if (totalSrflx >= 1) localNatType = "cone";
+        else localNatType = localHasV6 ? "open" : "blocked";
       };
       pc.onicecandidate = (ev) => {
         if (!ev || !ev.candidate || !ev.candidate.candidate) {
@@ -517,21 +772,31 @@
           return;
         }
         const cand = ev.candidate.candidate;
-        const ms = cand.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\s+(\d+)\s+typ\s+(srflx|host)\b/);
-        if (!ms) return;
-        const ip = ms[1], port = ms[2], typ = ms[3];
-        if (typ === "srflx") {
-          srflxPairs.add(`${ip}:${port}`);
-          srflxPorts.add(port);
-          if (srflxPorts.size > 1) finish();
-        } else if (typ === "host") {
-          if (!/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(ip)) {
-            hostPublic = true;
+        const m4 = cand.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\s+(\d+)\s+typ\s+(srflx|host)\b/);
+        if (m4) {
+          const ip = m4[1], port = m4[2], typ = m4[3];
+          if (typ === "srflx") {
+            const mr = cand.match(/\braddr\s+(\S+)\s+rport\s+(\d+)\b/);
+            const key = mr ? `${mr[1]}:${mr[2]}` : "default";
+            if (!srflxByLocal.has(key)) srflxByLocal.set(key, new Set());
+            const ports = srflxByLocal.get(key);
+            ports.add(port);
+            totalSrflx += 1;
+            if (ports.size > 1 && localHasV6) finish();
+          } else if (typ === "host") {
+            if (!/^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(ip)) {
+              hostPublicV4 = true;
+            }
           }
+          return;
+        }
+        const m6 = cand.match(/\b([0-9a-fA-F:]+:[0-9a-fA-F:]+)\s+\d+\s+typ\s+(host|srflx)\b/);
+        if (m6 && isGlobalIpv6(m6[1])) {
+          localHasV6 = true;
         }
       };
       pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(finish);
-      setTimeout(finish, 2200);
+      setTimeout(finish, 2600);
     } catch (_ne) {}
   }
 
@@ -636,7 +901,8 @@
     if (m.dropped > 0) health.push(`${T.drop} ${m.dropped}`);
 
     const routeCls = m.routeKind === "p2p" ? "lp-good" : (m.routeKind === "ws" ? "lp-good" : (m.routeKind === "turn" ? "lp-warn" : "lp-sub"));
-    const routeTxt = m.routeKind === "p2p" ? T.p2p : (m.routeKind === "turn" ? T.turn : (m.routeKind === "ws" ? T.ws : "--"));
+    const baseRouteTxt = m.routeKind === "p2p" ? T.p2p : (m.routeKind === "turn" ? T.turn : (m.routeKind === "ws" ? T.ws : "--"));
+    const routeTxt = (m.routeDetail && (m.routeKind === "p2p" || m.routeKind === "turn")) ? `${baseRouteTxt}(${m.routeDetail})` : baseRouteTxt;
 
     const sep = `<span class="lp-sep">·</span>`;
     const line1Parts = [
@@ -647,11 +913,12 @@
     if (fmtTxt !== "--") line1Parts.push(`<span class="lp-sub">${fmtTxt}</span>`);
     line1Parts.push(`<span class="lp-v ${routeCls}">${routeTxt}</span>`);
 
-    const bothSym = localNatType === "symmetric" && hostNatType === "symmetric";
-    const anyBlocked = localNatType === "blocked" || hostNatType === "blocked";
-    const natCls = (bothSym || anyBlocked) ? "lp-warn" : ((localNatType === "cone" || localNatType === "open" || hostNatType === "cone" || hostNatType === "open") ? "lp-good" : "lp-sub");
+    const bothV6 = localHasV6 && hostHasV6;
+    const bothSym = localNatType === "symmetric" && hostNatType === "symmetric" && !bothV6;
+    const anyBlocked = (localNatType === "blocked" || hostNatType === "blocked") && !bothV6;
+    const natCls = (bothSym || anyBlocked) ? "lp-warn" : ((bothV6 || localNatType === "cone" || localNatType === "open" || hostNatType === "cone" || hostNatType === "open" || hostNatType === "lan") ? "lp-good" : "lp-sub");
     const line2Parts = [
-      `<span class="${natCls}">${T.nat} ${T.natLocal}:${labelNat(localNatType)} / ${T.natHost}:${labelNat(hostNatType)}</span>`,
+      `<span class="${natCls}">${T.nat} ${T.natLocal}:${labelNat(localNatType, localHasV6)} / ${T.natHost}:${labelNat(hostNatType, hostHasV6)}</span>`,
     ];
     if (extra.length) {
       line2Parts.push(`<span class="lp-sub">${extra.join(" ")}</span>`);
@@ -691,6 +958,7 @@
       lossPct: null,
       dropped: 0,
       routeKind: "",
+      routeDetail: "",
     };
 
     const pc = pickActivePC();
@@ -698,24 +966,45 @@
       try {
         const report = await pc.getStats();
         let inboundVideo = null;
-        let selectedPair = null;
         let transportStat = null;
         const codecs = new Map();
         const localCands = new Map();
         const remoteCands = new Map();
+        const pairs = new Map();
+        const transports = new Map();
 
         report.forEach((s) => {
           if (s.type === "codec") codecs.set(s.id, s);
           else if (s.type === "local-candidate") localCands.set(s.id, s);
           else if (s.type === "remote-candidate") remoteCands.set(s.id, s);
-          else if (s.type === "transport") transportStat = s;
-          else if (s.type === "inbound-rtp" && (s.kind === "video" || s.mediaType === "video")) inboundVideo = s;
-          else if (s.type === "candidate-pair") {
-            if (s.nominated || s.state === "succeeded") {
-              if (!selectedPair || s.nominated) selectedPair = s;
-            }
+          else if (s.type === "candidate-pair") pairs.set(s.id, s);
+          else if (s.type === "transport") {
+            transports.set(s.id, s);
+            if (!transportStat || s.selectedCandidatePairId) transportStat = s;
+          } else if (s.type === "inbound-rtp" && (s.kind === "video" || s.mediaType === "video")) {
+            inboundVideo = s;
           }
         });
+
+        // Authoritative W3C selection: inbound-rtp -> transport.selectedCandidatePairId -> fallback by active traffic
+        let selectedPair = null;
+        const vidTransport = (inboundVideo && inboundVideo.transportId) ? transports.get(inboundVideo.transportId) : null;
+        const activeTransport = (vidTransport && vidTransport.selectedCandidatePairId) ? vidTransport : transportStat;
+        if (activeTransport && activeTransport.selectedCandidatePairId) {
+          selectedPair = pairs.get(activeTransport.selectedCandidatePairId) || null;
+        }
+        if (!selectedPair) {
+          let bestScore = -1;
+          pairs.forEach((p) => {
+            if (p.state !== "succeeded" && !p.nominated) return;
+            const traffic = Number(p.bytesReceived || 0) + Number(p.bytesSent || 0);
+            const score = (p.nominated ? 1e15 : 0) + (p.state === "succeeded" ? 1e12 : 0) + traffic;
+            if (score > bestScore) {
+              bestScore = score;
+              selectedPair = p;
+            }
+          });
+        }
 
         if (selectedPair) {
           if (typeof selectedPair.currentRoundTripTime === "number") {
@@ -723,10 +1012,31 @@
           }
           const lc = localCands.get(selectedPair.localCandidateId);
           const rc = remoteCands.get(selectedPair.remoteCandidateId);
-          if ((lc && lc.candidateType === "relay") || (rc && rc.candidateType === "relay")) {
+          const lType = (lc && lc.candidateType) || "";
+          const rType = (rc && rc.candidateType) || "";
+          const lAddr = (lc && (lc.address || lc.ip)) || "";
+          const rAddr = (rc && (rc.address || rc.ip)) || "";
+          const isV6 = (lAddr.indexOf(":") !== -1) || (rAddr.indexOf(":") !== -1);
+          if (lType === "relay" || rType === "relay") {
             m.routeKind = "turn";
+            m.routeDetail = isV6 ? "v6" : "relay";
           } else if (lc || rc) {
             m.routeKind = "p2p";
+            if (isV6) m.routeDetail = "v6";
+            else if (lType === "host" && rType === "host") m.routeDetail = "host";
+            else m.routeDetail = lType || rType || "";
+          }
+          const routeSig = `${m.routeKind}:${lType}->${rType}:${isV6 ? "v6" : "v4"}`;
+          if (routeSig !== lastLoggedRoute) {
+            lastLoggedRoute = routeSig;
+            diag.record("ice_route", {
+              route: m.routeKind,
+              localType: lType,
+              remoteType: rType,
+              v6: isV6,
+              protocol: (lc && lc.protocol) || "",
+              authoritative: Boolean(activeTransport && activeTransport.selectedCandidatePairId),
+            });
           }
         }
 
@@ -822,6 +1132,20 @@
       if (lastPingMs != null) m.rttMs = lastPingMs;
     }
 
+    // Report real active transport ("p2p" / "relay" / "ws") to Hub immediately upon detection/change
+    // so Hub exempts zero-cost P2P from account-wide relay quota and enforces relay cap cleanly.
+    const nextTr = m.routeKind === "p2p"
+      ? "p2p"
+      : (m.routeKind === "turn"
+        ? "relay"
+        : ((m.routeKind === "ws" && wsMetrics.openCount > 0) ? "ws" : ""));
+    if (nextTr && nextTr !== detectedStreamTransport) {
+      detectedStreamTransport = nextTr;
+      if (typeof triggerLeaseNow === "function") {
+        try { triggerLeaseNow(); } catch (_te) {}
+      }
+    }
+
     renderHud(m);
   }
 
@@ -868,9 +1192,59 @@
     }
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", watchNativeStats);
+  let pluginActive = true;
+
+  function applyStatsPluginEnabled(on) {
+    pluginActive = Boolean(on);
+    const el = document.getElementById("lp-stats-hud");
+    if (!pluginActive) {
+      if (el) el.classList.remove("visible");
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    } else {
+      const nativeEl = document.querySelector(".video-stats");
+      if (nativeEl) syncVisibility(nativeEl);
+    }
+  }
+
+  function startStatsHud() {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", watchNativeStats, { once: true });
+    } else {
+      watchNativeStats();
+    }
+  }
+
+  if (window.LumiNoxePlugins) {
+    window.LumiNoxePlugins.register({
+      id: "stats_hud",
+      icon: "📊",
+      scope: "stream",
+      order: 40,
+      defaultEnabled: true,
+      name: {
+        "zh-CN": "实时性能浮窗",
+        "zh-TW": "即時效能浮窗",
+        en: "Realtime Stats HUD",
+        ja: "リアルタイム性能HUD",
+      },
+      desc: {
+        "zh-CN": "顶部显示 FPS、延迟、码率、P2P/TURN 链路与多端会话租约",
+        "zh-TW": "頂部顯示 FPS、延遲、碼率、P2P/TURN 鏈路與工作階段租約",
+        en: "Top bar HUD for FPS, RTT, bitrate, P2P/TURN path & lease",
+        ja: "FPS・遅延・ビットレート・P2P/TURN経路を上部表示",
+      },
+      setup: function () {
+        applyStatsPluginEnabled(true);
+        startStatsHud();
+      },
+      teardown: function () {
+        applyStatsPluginEnabled(false);
+      },
+    });
   } else {
-    watchNativeStats();
+    startStatsHud();
   }
 })();

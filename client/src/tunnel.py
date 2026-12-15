@@ -2,17 +2,35 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ctypes
+from ctypes import wintypes
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
+from pathlib import Path
+import re
+import secrets
 import socket
 import ssl
 import struct
 import threading
+import time
 from typing import Any, Callable, Optional
 
 import aiohttp
-from aiohttp import WSMsgType
+from aiohttp import WSMsgType, web
+
+from . import __version__
+from .config_store import app_base_dir
+from .overlay_bundle import (
+    PLUGIN_SCHEMA,
+    apply_overlay_bundle,
+    export_overlay_bundle,
+    get_installed_overlay_rev,
+    resolve_moonlight_static_dir,
+)
 
 KIND_HTTP_CHUNK = 0x01
 KIND_WS_BIN = 0x02
@@ -113,13 +131,25 @@ def _stun_mapped_addr(sock: socket.socket, host: str, port: int) -> tuple[str, i
     return None
 
 
+def detect_has_global_ipv6() -> bool:
+    """Return True if this host has at least one globally routable IPv6 address (2000::/3)."""
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
+            addr = info[4][0].split("%", 1)[0]
+            if ipaddress.IPv6Address(addr).is_global:
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def detect_nat_type() -> str:
     """Lightweight RFC 5389 dual-STUN NAT probe: 'open' | 'cone' | 'symmetric' | 'blocked' | 'unknown'."""
     servers = (
         ("stun.miwifi.com", 3478),
-        ("stun.qq.com", 3478),
         ("stun.cloudflare.com", 3478),
         ("stun.l.google.com", 19302),
+        ("stun1.l.google.com", 19302),
     )
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -163,6 +193,386 @@ def to_ws_url(server_url: str, path: str = "/lp-tunnel") -> str:
     return "wss://" + u + path
 
 
+def _parse_bool(val: Any, default: bool = True) -> bool:
+    if isinstance(val, bool):
+        return val
+    if val is None:
+        return default
+    s = str(val).strip().lower()
+    if s in ("true", "1", "enabled", "yes", "on"):
+        return True
+    if s in ("false", "0", "disabled", "no", "off"):
+        return False
+    return default
+
+
+def _parse_int(val: Any, default: int = 0) -> int:
+    try:
+        return int(float(val))
+    except Exception:
+        return default
+
+
+def _is_lan_peer(ip_str: str) -> bool:
+    if not ip_str:
+        return False
+    raw = ip_str.split("%", 1)[0].strip()
+    if raw.startswith("::ffff:"):
+        raw = raw[7:]
+    try:
+        addr = ipaddress.ip_address(raw)
+        return bool(addr.is_private or addr.is_loopback or addr.is_link_local)
+    except Exception:
+        return False
+
+
+SELF_BEACON_PORT = 47999
+_ICE_CAND_RE = re.compile(
+    r"candidate:\S+\s+\d+\s+\S+\s+\d+\s+([0-9a-fA-F:.]+)\s+\d+\s+typ\s+(\S+)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_ip(ip_str: str) -> str:
+    raw = (ip_str or "").strip().strip("[]").split("%", 1)[0]
+    if raw.lower().startswith("::ffff:"):
+        raw = raw[7:]
+    try:
+        return str(ipaddress.ip_address(raw))
+    except Exception:
+        return ""
+
+
+def collect_own_ips() -> set[str]:
+    """Collect loopback + all local interface IPv4/IPv6 addresses of this host."""
+    ips: set[str] = {"127.0.0.1", "::1"}
+    lan = _normalize_ip(detect_lan_ipv4())
+    if lan:
+        ips.add(lan)
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            norm = _normalize_ip(str(info[4][0]))
+            if norm and norm not in ("0.0.0.0", "::"):
+                ips.add(norm)
+    except Exception:
+        pass
+    return ips
+
+
+def is_own_host_ip(ip_str: str, own_ips: set[str] | None = None) -> bool:
+    norm = _normalize_ip(ip_str)
+    if not norm:
+        return False
+    try:
+        if ipaddress.ip_address(norm).is_loopback:
+            return True
+    except Exception:
+        pass
+    pool = own_ips if own_ips is not None else collect_own_ips()
+    return norm in pool
+
+
+def sdp_contains_own_host_candidate(body: bytes | str, own_ips: set[str] | None = None) -> bool:
+    """Return True if a WebRTC SDP offer or Trickle ICE fragment advertises this host's own IP as a host candidate."""
+    if not body:
+        return False
+    txt = body.decode("utf-8", errors="ignore") if isinstance(body, (bytes, bytearray)) else str(body)
+    pool = own_ips if own_ips is not None else collect_own_ips()
+    for m in _ICE_CAND_RE.finditer(txt):
+        cand_ip, cand_typ = m.group(1), m.group(2).lower()
+        if cand_typ != "host":
+            continue
+        if is_own_host_ip(cand_ip, pool):
+            return True
+    return False
+
+
+def _is_stream_path(path: str) -> bool:
+    base = (path or "").split("?", 1)[0].rstrip("/").lower()
+    return (
+        base.endswith("/stream.html")
+        or base == "/stream.html"
+        or base.endswith("/api/host/stream/webrtc")
+        or "/api/host/stream/webrtc/" in base
+        or base.endswith("/api/host/stream/web_socket")
+        or "/api/host/stream/web_socket/" in base
+    )
+
+
+class _WinImeLocker:
+    """Force Windows foreground window IME into pure Alphanumeric/Direct Keyboard mode while Game Mode is active."""
+
+    _WM_IME_CONTROL = 0x0283
+    _WM_INPUTLANGCHANGEREQUEST = 0x0050
+    _IMC_GETCONVERSIONMODE = 0x0001
+    _IMC_SETCONVERSIONMODE = 0x0002
+    _IMC_GETOPENSTATUS = 0x0005
+    _IMC_SETOPENSTATUS = 0x0006
+    _SMTO_ABORTIFHUNG = 0x0002
+    _SPI_GETMOUSE = 0x0003
+    _SPI_SETMOUSE = 0x0004
+    _SPI_GETMOUSESPEED = 0x0070
+    _SPI_SETMOUSESPEED = 0x0071
+
+    def __init__(self) -> None:
+        self._active = False
+        self._deadline = 0.0
+        self._neutralize_mouse = False
+        self._saved: dict[int, tuple[int, int]] = {}
+        self._saved_hkl: dict[int, int] = {}
+        self._saved_mouse_speed: Optional[int] = None
+        self._saved_mouse_params: Optional[tuple[int, int, int]] = None
+        self._mouse_neutralized = False
+        self._en_hkl: int = 0
+        self._win_ready = False
+        self._user32: Any = None
+        self._imm32: Any = None
+        if os.name == "nt":
+            try:
+                u32 = ctypes.windll.user32
+                i32 = ctypes.windll.imm32
+                u32.GetForegroundWindow.restype = wintypes.HWND
+                u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+                u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+                u32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+                u32.GetKeyboardLayout.restype = wintypes.HKL
+                u32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                u32.PostMessageW.restype = wintypes.BOOL
+                i32.ImmGetDefaultIMEWnd.argtypes = [wintypes.HWND]
+                i32.ImmGetDefaultIMEWnd.restype = wintypes.HWND
+                u32.SendMessageTimeoutW.argtypes = [
+                    wintypes.HWND,
+                    wintypes.UINT,
+                    wintypes.WPARAM,
+                    wintypes.LPARAM,
+                    wintypes.UINT,
+                    wintypes.UINT,
+                    ctypes.POINTER(ctypes.c_size_t),
+                ]
+                u32.SendMessageTimeoutW.restype = ctypes.c_size_t
+
+                class _GUITHREADINFO(ctypes.Structure):
+                    _fields_ = [
+                        ("cbSize", wintypes.DWORD),
+                        ("flags", wintypes.DWORD),
+                        ("hwndActive", wintypes.HWND),
+                        ("hwndFocus", wintypes.HWND),
+                        ("hwndCapture", wintypes.HWND),
+                        ("hwndMenuOwner", wintypes.HWND),
+                        ("hwndMoveSize", wintypes.HWND),
+                        ("hwndCaret", wintypes.HWND),
+                        ("rcCaret", wintypes.RECT),
+                    ]
+
+                self._GUITHREADINFO = _GUITHREADINFO
+                u32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+                u32.GetGUIThreadInfo.restype = wintypes.BOOL
+                u32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+                u32.SystemParametersInfoW.restype = wintypes.BOOL
+                # Detect if an English (0x0409) layout is already installed on this host (never adds unwanted layouts)
+                try:
+                    n = int(u32.GetKeyboardLayoutList(0, None) or 0)
+                    if n > 0:
+                        buf = (wintypes.HKL * n)()
+                        u32.GetKeyboardLayoutList(n, buf)
+                        for hkl in buf:
+                            hv = int(hkl or 0)
+                            if (hv & 0xFFFF) == 0x0409:
+                                self._en_hkl = hv
+                                break
+                except Exception:
+                    pass
+                self._user32 = u32
+                self._imm32 = i32
+                self._win_ready = True
+            except Exception:
+                self._win_ready = False
+
+    def _ime_ctrl(self, ime_hwnd: int, cmd: int, lparam: int = 0) -> tuple[bool, int]:
+        if not self._win_ready or not ime_hwnd:
+            return False, 0
+        try:
+            res = ctypes.c_size_t(0)
+            ok = self._user32.SendMessageTimeoutW(
+                ime_hwnd,
+                self._WM_IME_CONTROL,
+                cmd,
+                lparam,
+                self._SMTO_ABORTIFHUNG,
+                100,
+                ctypes.byref(res),
+            )
+            return bool(ok), int(res.value)
+        except Exception:
+            return False, 0
+
+    def _target_ime_hwnds(self) -> list[int]:
+        if not self._win_ready:
+            return []
+        hwnds: list[int] = []
+        try:
+            fg = int(self._user32.GetForegroundWindow() or 0)
+            if fg:
+                hwnds.append(fg)
+                pid = wintypes.DWORD(0)
+                tid = int(self._user32.GetWindowThreadProcessId(fg, ctypes.byref(pid)) or 0)
+                if tid:
+                    gti = self._GUITHREADINFO()
+                    gti.cbSize = ctypes.sizeof(self._GUITHREADINFO)
+                    if self._user32.GetGUIThreadInfo(tid, ctypes.byref(gti)):
+                        foc = int(gti.hwndFocus or 0)
+                        if foc and foc not in hwnds:
+                            hwnds.append(foc)
+        except Exception:
+            pass
+        ime_list: list[int] = []
+        for h in hwnds:
+            try:
+                ih = int(self._imm32.ImmGetDefaultIMEWnd(h) or 0)
+                if ih and ih not in ime_list:
+                    ime_list.append(ih)
+            except Exception:
+                pass
+        return ime_list
+
+    def enforce_once(self) -> None:
+        if not self._win_ready:
+            return
+        # If an English (US) keyboard layout is installed, switch foreground window directly to it (zero IME!)
+        if self._en_hkl:
+            try:
+                fg = int(self._user32.GetForegroundWindow() or 0)
+                if fg:
+                    pid = wintypes.DWORD(0)
+                    tid = int(self._user32.GetWindowThreadProcessId(fg, ctypes.byref(pid)) or 0)
+                    if tid:
+                        cur_hkl = int(self._user32.GetKeyboardLayout(tid) or 0)
+                        if cur_hkl and cur_hkl != self._en_hkl:
+                            if fg not in self._saved_hkl:
+                                if len(self._saved_hkl) > 32:
+                                    self._saved_hkl.clear()
+                                self._saved_hkl[fg] = cur_hkl
+                            self._user32.PostMessageW(fg, self._WM_INPUTLANGCHANGEREQUEST, 0, self._en_hkl)
+            except Exception:
+                pass
+        for ih in self._target_ime_hwnds():
+            ok_o, cur_open = self._ime_ctrl(ih, self._IMC_GETOPENSTATUS, 0)
+            ok_c, cur_conv = self._ime_ctrl(ih, self._IMC_GETCONVERSIONMODE, 0)
+            if ih not in self._saved and (ok_o or ok_c):
+                if len(self._saved) > 32:
+                    self._saved.clear()
+                self._saved[ih] = (cur_open if ok_o else 0, cur_conv if ok_c else 0)
+            if (not ok_o) or cur_open != 0:
+                self._ime_ctrl(ih, self._IMC_SETOPENSTATUS, 0)
+            if (not ok_c) or cur_conv != 0:
+                self._ime_ctrl(ih, self._IMC_SETCONVERSIONMODE, 0)
+
+    def _apply_mouse_neutral(self) -> None:
+        if not self._win_ready or self._mouse_neutralized:
+            return
+        try:
+            cur_speed = ctypes.c_int(0)
+            if self._user32.SystemParametersInfoW(self._SPI_GETMOUSESPEED, 0, ctypes.byref(cur_speed), 0):
+                self._saved_mouse_speed = int(cur_speed.value)
+            cur_params = (ctypes.c_int * 3)(0, 0, 0)
+            if self._user32.SystemParametersInfoW(self._SPI_GETMOUSE, 0, ctypes.byref(cur_params), 0):
+                self._saved_mouse_params = (int(cur_params[0]), int(cur_params[1]), int(cur_params[2]))
+            # Set Windows mouse speed to exact 10/20 (6/11 = 1.0x linear) & disable EPP acceleration (in-memory only, fWinIni=0)
+            if self._saved_mouse_speed != 10:
+                self._user32.SystemParametersInfoW(self._SPI_SETMOUSESPEED, 0, ctypes.c_void_p(10), 0)
+            if self._saved_mouse_params != (0, 0, 0):
+                zero_params = (ctypes.c_int * 3)(0, 0, 0)
+                self._user32.SystemParametersInfoW(self._SPI_SETMOUSE, 0, ctypes.byref(zero_params), 0)
+            self._mouse_neutralized = True
+        except Exception:
+            pass
+
+    def _restore_mouse(self) -> None:
+        if not self._win_ready or not self._mouse_neutralized:
+            self._mouse_neutralized = False
+            self._saved_mouse_speed = None
+            self._saved_mouse_params = None
+            return
+        try:
+            if self._saved_mouse_speed is not None and 1 <= self._saved_mouse_speed <= 20:
+                self._user32.SystemParametersInfoW(
+                    self._SPI_SETMOUSESPEED, 0, ctypes.c_void_p(int(self._saved_mouse_speed)), 0
+                )
+            if self._saved_mouse_params is not None:
+                p = (ctypes.c_int * 3)(
+                    int(self._saved_mouse_params[0]),
+                    int(self._saved_mouse_params[1]),
+                    int(self._saved_mouse_params[2]),
+                )
+                self._user32.SystemParametersInfoW(self._SPI_SETMOUSE, 0, ctypes.byref(p), 0)
+        except Exception:
+            pass
+        self._mouse_neutralized = False
+        self._saved_mouse_speed = None
+        self._saved_mouse_params = None
+
+    def restore_all(self) -> None:
+        self._restore_mouse()
+        if not self._win_ready:
+            self._saved.clear()
+            self._saved_hkl.clear()
+            return
+        for fg, orig_hkl in list(self._saved_hkl.items()):
+            try:
+                self._user32.PostMessageW(fg, self._WM_INPUTLANGCHANGEREQUEST, 0, orig_hkl)
+            except Exception:
+                pass
+        self._saved_hkl.clear()
+        for ih, (orig_open, orig_conv) in list(self._saved.items()):
+            try:
+                self._ime_ctrl(ih, self._IMC_SETCONVERSIONMODE, orig_conv)
+                self._ime_ctrl(ih, self._IMC_SETOPENSTATUS, orig_open)
+            except Exception:
+                pass
+        self._saved.clear()
+
+    def set_enabled(self, enabled: bool, ttl_sec: float = 30.0, neutralize_mouse: bool = False) -> bool:
+        if enabled:
+            self._active = True
+            self._deadline = time.monotonic() + max(5.0, min(60.0, float(ttl_sec or 30.0)))
+            self._neutralize_mouse = bool(neutralize_mouse)
+            if self._neutralize_mouse:
+                self._apply_mouse_neutral()
+            elif self._mouse_neutralized:
+                self._restore_mouse()
+            self.enforce_once()
+        else:
+            was_active = self._active or self._mouse_neutralized
+            self._active = False
+            self._neutralize_mouse = False
+            self._deadline = 0.0
+            if was_active:
+                self.restore_all()
+        return self._active
+
+    def tick(self) -> None:
+        if not self._active:
+            return
+        if time.monotonic() > self._deadline:
+            self._active = False
+            self._deadline = 0.0
+            self.restore_all()
+            return
+        self.enforce_once()
+
+    @property
+    def active(self) -> bool:
+        return self._active and time.monotonic() <= self._deadline
+
+
+_LAN_PREP_MODES = {"no_operation", "ensure_active", "ensure_primary", "ensure_only_display", "ensure_secondary"}
+_LAN_RES_MODES = {"automatic", "no_operation", "manual"}
+_LAN_HDR_PREP_MODES = {"automatic", "no_operation"}
+_LAN_RC_MODES = {"vbr", "cbr"}
+_LAN_MIC_BACKENDS = {"auto", "vb_cable", "usbip_experimental", "disabled"}
+_LAN_GAMEPAD_MODES = {"auto", "x360", "ds4", "ds5", "xone", "switch"}
+
+
 class EmbeddedTunnelClient:
     """Built-in multiplexed WSS reverse tunnel — completely replaces frpc.exe."""
 
@@ -178,6 +588,8 @@ class EmbeddedTunnelClient:
         sunshine_pass: str = "",
         insecure_tls: bool = False,
         disable_system_proxy: bool = True,
+        static_dir: Optional[Path] = None,
+        node_id: str = "",
         log: Optional[Callable[[str], None]] = None,
         on_status: Optional[Callable[[bool, str], None]] = None,
     ) -> None:
@@ -191,6 +603,10 @@ class EmbeddedTunnelClient:
         self.sunshine_pass = sunshine_pass
         self.insecure_tls = insecure_tls
         self.disable_system_proxy = disable_system_proxy
+        self._static_dir = Path(static_dir) if static_dir is not None else resolve_moonlight_static_dir(app_base_dir())
+        self._node_id = str(node_id or "").strip()
+        self._self_guard_secret = secrets.token_hex(24)
+        self._ime_locker = _WinImeLocker()
         self._log = log or (lambda _m: None)
         self._on_status = on_status or (lambda _ok, _d: None)
 
@@ -283,6 +699,27 @@ class EmbeddedTunnelClient:
             auto_decompress=False,
             cookie_jar=aiohttp.DummyCookieJar(),
         )
+        lan_runner: Optional[web.AppRunner] = None
+        lan_api_port = int(self.local_port) + 1
+        try:
+            lan_runner = await self._start_lan_sunshine_bridge(local_session, lan_api_port)
+        except Exception as exc:
+            self._log(f"[局域网联动桥] 启动跳过 (:{lan_api_port}): {exc}")
+
+        async def _ime_lock_loop() -> None:
+            try:
+                while not self._stop_evt.is_set():
+                    if self._ime_locker.active:
+                        await asyncio.to_thread(self._ime_locker.tick)
+                        await asyncio.sleep(0.1)
+                    else:
+                        await asyncio.sleep(0.4)
+            except asyncio.CancelledError:
+                pass
+            finally:
+                self._ime_locker.set_enabled(False)
+
+        ime_task = asyncio.create_task(_ime_lock_loop())
 
         try:
             while not self._stop_evt.is_set():
@@ -305,6 +742,9 @@ class EmbeddedTunnelClient:
                                     "display_name": self.display_name,
                                     "lan_ip": detect_lan_ipv4(),
                                     "web_port": int(self.local_port),
+                                    "client_version": __version__,
+                                    "overlay_rev": get_installed_overlay_rev(self._static_dir),
+                                    "plugin_schema": PLUGIN_SCHEMA,
                                 },
                                 ensure_ascii=False,
                             )
@@ -317,7 +757,12 @@ class EmbeddedTunnelClient:
                             raise RuntimeError(f"握手被拒绝: {welcome}")
 
                         self.last_welcome = welcome
-                        nid = welcome.get("node_id", "")
+                        nid = str(welcome.get("node_id") or "").strip()
+                        if nid:
+                            self._node_id = nid
+                        sg_sec = str(welcome.get("self_guard_secret") or "").strip()
+                        if sg_sec:
+                            self._self_guard_secret = sg_sec
                         backoff = 2.0
                         self._set_status(True, f"已连接 ({nid})")
                         self._log(f"内置 WSS 隧道已连接服务端: 节点={nid} ({ws_url})")
@@ -325,8 +770,11 @@ class EmbeddedTunnelClient:
                         async def _probe_and_report_nat() -> None:
                             try:
                                 nat = await asyncio.to_thread(detect_nat_type)
+                                has_v6 = await asyncio.to_thread(detect_has_global_ipv6)
                                 if not ws.closed:
-                                    await ws.send_str(json.dumps({"type": "nat_report", "nat_type": nat}))
+                                    await ws.send_str(
+                                        json.dumps({"type": "nat_report", "nat_type": nat, "has_ipv6": has_v6})
+                                    )
                             except Exception:
                                 pass
 
@@ -345,9 +793,349 @@ class EmbeddedTunnelClient:
                         break
                     backoff = min(backoff * 1.6, 15.0)
         finally:
+            ime_task.cancel()
+            try:
+                await ime_task
+            except Exception:
+                pass
+            self._ime_locker.set_enabled(False)
             self._set_status(False, "已停止")
+            if lan_runner is not None:
+                try:
+                    await lan_runner.cleanup()
+                except Exception:
+                    pass
             await local_session.close()
             await remote_session.close()
+
+    async def _start_lan_sunshine_bridge(
+        self, local_session: aiohttp.ClientSession, port: int
+    ) -> Optional[web.AppRunner]:
+        """Start a LAN-only HTTP bridge on 0.0.0.0:(web_port+1) so local LAN streaming shares identical Sunshine coupling."""
+        if port <= 0 or port > 65535:
+            return None
+
+        def _sun_headers(with_json: bool = False) -> dict[str, str]:
+            h = {
+                "Host": f"localhost:{self.local_sunshine_port}",
+                "Origin": f"https://localhost:{self.local_sunshine_port}",
+                "Referer": f"https://localhost:{self.local_sunshine_port}/",
+                "Accept": "application/json",
+            }
+            if with_json:
+                h["Content-Type"] = "application/json"
+            if self.sunshine_user:
+                cred = base64.b64encode(f"{self.sunshine_user}:{self.sunshine_pass}".encode("utf-8")).decode("ascii")
+                h["Authorization"] = f"Basic {cred}"
+            return h
+
+        async def _sun_get(path: str, timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
+            url = f"https://127.0.0.1:{self.local_sunshine_port}{path}"
+            try:
+                async with local_session.get(
+                    url,
+                    headers=_sun_headers(False),
+                    ssl=False,
+                    timeout=aiohttp.ClientTimeout(total=timeout),
+                ) as resp:
+                    raw = await resp.read()
+                    if resp.status != 200:
+                        return resp.status, {}
+                    obj = json.loads(raw.decode("utf-8", errors="ignore"))
+                    return resp.status, obj if isinstance(obj, dict) else {}
+            except Exception:
+                return 0, {}
+
+        async def _sun_post(path: str, payload: dict[str, Any], timeout: float = 8.0) -> tuple[int, dict[str, Any]]:
+            url = f"https://127.0.0.1:{self.local_sunshine_port}{path}"
+            try:
+                async with local_session.post(
+                    url,
+                    headers=_sun_headers(True),
+                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    ssl=False,
+                    timeout=aiohttp.ClientTimeout(total=timeout),
+                ) as resp:
+                    raw = await resp.read()
+                    try:
+                        obj = json.loads(raw.decode("utf-8", errors="ignore"))
+                    except Exception:
+                        obj = {}
+                    return resp.status, obj if isinstance(obj, dict) else {}
+            except Exception:
+                return 0, {}
+
+        def _cors_headers(request: Optional[web.Request] = None) -> dict[str, str]:
+            origin = (request.headers.get("Origin") if request is not None else "") or "*"
+            return {
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+                "Access-Control-Allow-Headers": "Content-Type",
+                "Access-Control-Allow-Private-Network": "true",
+                "Vary": "Origin",
+                "Cache-Control": "no-store",
+            }
+
+        @web.middleware
+        async def _lan_cors_mw(request: web.Request, handler):
+            peer = request.remote or ""
+            if not _is_lan_peer(peer):
+                return web.json_response({"ok": False, "error": "lan_only"}, status=403)
+            if request.method == "OPTIONS":
+                return web.Response(status=204, headers=_cors_headers(request))
+            resp = await handler(request)
+            for k, v in _cors_headers(request).items():
+                resp.headers[k] = v
+            return resp
+
+        async def handle_self_identity(request: web.Request) -> web.Response:
+            peer = request.remote or ""
+            same_host = is_own_host_ip(peer)
+            nid = self._node_id or str(self.last_welcome.get("node_id") or "").strip()
+            bucket = int(time.time()) // 300
+            proof = ""
+            if same_host and nid and self._self_guard_secret:
+                msg = f"self:{nid}:{bucket}".encode("utf-8")
+                proof = hmac.new(self._self_guard_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+            return web.json_response(
+                {
+                    "ok": True,
+                    "node_id": nid,
+                    "display_name": self.display_name,
+                    "web_port": int(self.local_port),
+                    "bridge_port": int(port),
+                    "is_same_host": same_host,
+                    "self_proof": proof,
+                    "bucket": bucket,
+                }
+            )
+
+        async def handle_coupled_get(_request: web.Request) -> web.Response:
+            (
+                (st_cfg, cfg),
+                (_, gp),
+                (_, aud),
+                (_, mic),
+                (_, vdd),
+                (_, sess),
+                (_, sysinfo),
+            ) = await asyncio.gather(
+                _sun_get("/api/config", 6.0),
+                _sun_get("/api/gamepad/config", 4.0),
+                _sun_get("/api/audio/devices", 4.0),
+                _sun_get("/api/microphone/status", 4.0),
+                _sun_get("/api/vdd/status", 4.0),
+                _sun_get("/api/runtime/sessions", 4.0),
+                _sun_get("/api/runtime/system", 4.0),
+            )
+            if st_cfg == 401:
+                return web.json_response({"ok": False, "error": "sunshine_auth_failed"}, status=502)
+            if st_cfg != 200 or not cfg:
+                return web.json_response({"ok": False, "error": f"sunshine_http_{st_cfg or 'unreachable'}"}, status=502)
+
+            render_devices = [
+                {
+                    "id": str(d.get("id") or ""),
+                    "name": str(d.get("name") or ""),
+                    "default": bool(d.get("default")),
+                    "state": str(d.get("state") or ""),
+                    "virtual": d.get("virtual"),
+                }
+                for d in (aud.get("render") or [])
+                if isinstance(d, dict) and d.get("name")
+            ]
+            active_sessions = [
+                {
+                    "session_id": s.get("session_id"),
+                    "app_name": str(s.get("app_name") or ""),
+                    "codec": str(s.get("codec") or ""),
+                    "bitrate": _parse_int(s.get("bitrate"), 0),
+                    "measured_bitrate_kbps": _parse_int(s.get("measured_bitrate_kbps"), 0),
+                    "fps": _parse_int(s.get("fps"), 0),
+                    "width": _parse_int(s.get("width"), 0),
+                    "height": _parse_int(s.get("height"), 0),
+                    "enable_hdr": bool(s.get("enable_hdr")),
+                    "state": str(s.get("state") or ""),
+                }
+                for s in (sess.get("sessions") or [])
+                if isinstance(s, dict)
+            ]
+            gpu_name = str(sysinfo.get("gpu_name") or "")
+            if not gpu_name:
+                adapters = cfg.get("adapters") or []
+                if isinstance(adapters, list) and adapters and isinstance(adapters[0], dict):
+                    gpu_name = str(adapters[0].get("name") or "")
+
+            return web.json_response(
+                {
+                    "ok": True,
+                    "sunshine_version": str(cfg.get("version") or ""),
+                    "platform": str(cfg.get("platform") or ""),
+                    "gpu_name": gpu_name,
+                    "gpu_percent": sysinfo.get("gpu_percent"),
+                    "active_encoder": str(cfg.get("active_encoder") or cfg.get("encoder") or ""),
+                    "active_hevc_mode": _parse_int(cfg.get("active_hevc_mode"), 0),
+                    "active_av1_mode": _parse_int(cfg.get("active_av1_mode"), 0),
+                    "config": {
+                        "max_bitrate": _parse_int(cfg.get("max_bitrate"), 0),
+                        "hevc_mode": _parse_int(cfg.get("hevc_mode"), 0),
+                        "av1_mode": _parse_int(cfg.get("av1_mode"), 0),
+                        "hdr_prep": str(cfg.get("hdr_prep") or "automatic"),
+                        "display_device_prep": str(cfg.get("display_device_prep") or "no_operation"),
+                        "resolution_change": str(cfg.get("resolution_change") or "automatic"),
+                        "refresh_rate_change": str(cfg.get("refresh_rate_change") or "automatic"),
+                        "nvenc_rate_control": str(cfg.get("nvenc_rate_control") or "vbr").lower(),
+                        "fec_percentage": _parse_int(cfg.get("fec_percentage"), 20),
+                        "stream_audio": _parse_bool(cfg.get("stream_audio"), True),
+                        "audio_sink": str(cfg.get("audio_sink") or ""),
+                        "stream_mic": _parse_bool(cfg.get("stream_mic"), True),
+                        "microphone_redirect_backend": str(cfg.get("microphone_redirect_backend") or "auto"),
+                    },
+                    "gamepad": {
+                        "gamepad": str(gp.get("gamepad") or cfg.get("gamepad") or "auto").lower(),
+                        "motion_as_ds4": _parse_bool(gp.get("motion_as_ds4"), True),
+                        "touchpad_as_ds4": _parse_bool(gp.get("touchpad_as_ds4"), True),
+                    },
+                    "audio_devices": render_devices,
+                    "mic_status": {
+                        "component_available": bool(mic.get("component_available")),
+                        "online": bool(mic.get("online")),
+                        "state": str(mic.get("state") or "unknown"),
+                        "active_backend": str(mic.get("active_backend") or ""),
+                        "error_code": str(mic.get("error_code") or ""),
+                    },
+                    "vdd_status": {
+                        "installed": bool(vdd.get("installed")),
+                        "running": bool(vdd.get("running")),
+                        "monitor_active": bool(vdd.get("monitor_active")),
+                        "state": str(vdd.get("state") or "unknown"),
+                    },
+                    "active_sessions": active_sessions,
+                }
+            )
+
+        async def handle_coupled_post(request: web.Request) -> web.Response:
+            try:
+                req_data = await request.json()
+            except Exception:
+                return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
+            if not isinstance(req_data, dict):
+                return web.json_response({"ok": False, "error": "invalid_payload"}, status=400)
+            cfg_in = req_data.get("config")
+            gp_in = req_data.get("gamepad")
+            updated_cfg: list[str] = []
+            updated_gp: list[str] = []
+
+            if isinstance(cfg_in, dict) and cfg_in:
+                updates: dict[str, Any] = {}
+                if "max_bitrate" in cfg_in:
+                    updates["max_bitrate"] = max(0, min(200000, _parse_int(cfg_in["max_bitrate"], 0)))
+                if "hevc_mode" in cfg_in and _parse_int(cfg_in["hevc_mode"], -1) in (0, 1, 2, 3):
+                    updates["hevc_mode"] = _parse_int(cfg_in["hevc_mode"], 0)
+                if "av1_mode" in cfg_in and _parse_int(cfg_in["av1_mode"], -1) in (0, 1, 2, 3):
+                    updates["av1_mode"] = _parse_int(cfg_in["av1_mode"], 0)
+                if "hdr_prep" in cfg_in and str(cfg_in["hdr_prep"]).strip() in _LAN_HDR_PREP_MODES:
+                    updates["hdr_prep"] = str(cfg_in["hdr_prep"]).strip()
+                if "display_device_prep" in cfg_in and str(cfg_in["display_device_prep"]).strip() in _LAN_PREP_MODES:
+                    updates["display_device_prep"] = str(cfg_in["display_device_prep"]).strip()
+                if "resolution_change" in cfg_in and str(cfg_in["resolution_change"]).strip() in _LAN_RES_MODES:
+                    updates["resolution_change"] = str(cfg_in["resolution_change"]).strip()
+                if "refresh_rate_change" in cfg_in and str(cfg_in["refresh_rate_change"]).strip() in _LAN_RES_MODES:
+                    updates["refresh_rate_change"] = str(cfg_in["refresh_rate_change"]).strip()
+                if "nvenc_rate_control" in cfg_in and str(cfg_in["nvenc_rate_control"]).strip().lower() in _LAN_RC_MODES:
+                    updates["nvenc_rate_control"] = str(cfg_in["nvenc_rate_control"]).strip().lower()
+                if "fec_percentage" in cfg_in:
+                    updates["fec_percentage"] = max(0, min(80, _parse_int(cfg_in["fec_percentage"], 20)))
+                if "stream_audio" in cfg_in:
+                    updates["stream_audio"] = _parse_bool(cfg_in["stream_audio"], True)
+                if "audio_sink" in cfg_in:
+                    updates["audio_sink"] = str(cfg_in["audio_sink"] or "")[:240]
+                if "stream_mic" in cfg_in:
+                    updates["stream_mic"] = _parse_bool(cfg_in["stream_mic"], True)
+                if "microphone_redirect_backend" in cfg_in and str(cfg_in["microphone_redirect_backend"]).strip() in _LAN_MIC_BACKENDS:
+                    updates["microphone_redirect_backend"] = str(cfg_in["microphone_redirect_backend"]).strip()
+
+                if updates:
+                    st_cur, cur_cfg = await _sun_get("/api/config", 6.0)
+                    if st_cur != 200 or not cur_cfg:
+                        return web.json_response({"ok": False, "error": f"sunshine_read_failed_{st_cur}"}, status=502)
+                    merged = dict(cur_cfg)
+                    for k, val in updates.items():
+                        if isinstance(cur_cfg.get(k), str) and isinstance(val, bool):
+                            merged[k] = "enabled" if val else "disabled"
+                        elif isinstance(cur_cfg.get(k), str) and isinstance(val, int):
+                            merged[k] = str(val)
+                        else:
+                            merged[k] = val
+                    st_post, resp_obj = await _sun_post("/api/config", merged, 8.0)
+                    if st_post != 200 or (resp_obj and str(resp_obj.get("status", "true")).lower() == "false"):
+                        return web.json_response({"ok": False, "error": f"sunshine_config_http_{st_post}"}, status=502)
+                    updated_cfg = sorted(updates.keys())
+
+            if isinstance(gp_in, dict) and gp_in:
+                gp_updates: dict[str, Any] = {}
+                if "gamepad" in gp_in:
+                    gv = str(gp_in["gamepad"]).strip().lower()
+                    if gv in _LAN_GAMEPAD_MODES:
+                        gp_updates["gamepad"] = gv
+                for bk in ("motion_as_ds4", "touchpad_as_ds4", "ds4_back_as_touchpad_click"):
+                    if bk in gp_in:
+                        gp_updates[bk] = _parse_bool(gp_in[bk], True)
+                if gp_updates:
+                    st_gp, cur_gp = await _sun_get("/api/gamepad/config", 4.0)
+                    merged_gp = {k: v for k, v in cur_gp.items() if k != "status"} if st_gp == 200 else {}
+                    merged_gp.update(gp_updates)
+                    st_post, _ = await _sun_post("/api/gamepad/config", merged_gp, 6.0)
+                    if st_post != 200:
+                        return web.json_response({"ok": False, "error": f"sunshine_gamepad_http_{st_post}"}, status=502)
+                    updated_gp = sorted(gp_updates.keys())
+
+            return web.json_response({"ok": True, "updated_config": updated_cfg, "updated_gamepad": updated_gp})
+
+        async def handle_stop_session(_request: web.Request) -> web.Response:
+            st, _ = await _sun_post("/api/runtime/sessions/stop", {}, 6.0)
+            if st != 200:
+                st, _ = await _sun_post("/api/apps/close", {}, 6.0)
+            if st != 200:
+                return web.json_response({"ok": False, "error": f"sunshine_http_{st}"}, status=502)
+            return web.json_response({"ok": True})
+
+        async def handle_game_mode(request: web.Request) -> web.Response:
+            try:
+                req_data = await request.json()
+            except Exception:
+                req_data = {}
+            if not isinstance(req_data, dict):
+                req_data = {}
+            enabled = bool(req_data.get("enabled", False))
+            try:
+                ttl = float(req_data.get("ttl_sec", 30.0) or 30.0)
+            except Exception:
+                ttl = 30.0
+            # Only neutralize mouse on controlled host (NEVER on local controlling PC's 127.0.0.1:47999 beacon!)
+            is_local_beacon = request.url.port == SELF_BEACON_PORT
+            neutralize_mouse = bool(req_data.get("neutralize_mouse", not is_local_beacon)) and not is_local_beacon
+            active = await asyncio.to_thread(self._ime_locker.set_enabled, enabled, ttl, neutralize_mouse)
+            return web.json_response({"ok": True, "enabled": active, "mouse_neutralized": self._ime_locker._mouse_neutralized})
+
+        app = web.Application(middlewares=[_lan_cors_mw])
+        app.router.add_get("/lp-api/self-identity", handle_self_identity)
+        app.router.add_post("/lp-api/game-mode", handle_game_mode)
+        app.router.add_get("/lp-api/sunshine/coupled", handle_coupled_get)
+        app.router.add_post("/lp-api/sunshine/coupled", handle_coupled_post)
+        app.router.add_post("/lp-api/sunshine/stop-session", handle_stop_session)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        site = web.TCPSite(runner, "0.0.0.0", port)
+        await site.start()
+        if port != SELF_BEACON_PORT:
+            try:
+                beacon_site = web.TCPSite(runner, "127.0.0.1", SELF_BEACON_PORT)
+                await beacon_site.start()
+            except Exception:
+                pass
+        self._log(f"[局域网联动桥] 已就绪 (0.0.0.0:{port}，仅限局域网/本机访问)")
+        return runner
 
     async def _serve_tunnel(
         self, ws: aiohttp.ClientWebSocketResponse, local_session: aiohttp.ClientSession
@@ -372,9 +1160,22 @@ class EmbeddedTunnelClient:
             body_b64 = msg.get("body_b64", "")
             body = base64.b64decode(body_b64) if body_b64 else None
             if target == "sunshine_auth":
-                # Strictly allowlisted authenticated Sunshine API endpoints (gamepad switching & live runtime bitrate)
+                # Strictly allowlisted authenticated Sunshine API endpoints
                 base_path = path.split("?", 1)[0]
-                if base_path not in ("/api/gamepad/config", "/api/runtime/sessions", "/api/runtime/bitrate"):
+                if base_path not in (
+                    "/api/config",
+                    "/api/gamepad/config",
+                    "/api/audio/devices",
+                    "/api/microphone/status",
+                    "/api/vdd/status",
+                    "/api/runtime/sessions",
+                    "/api/runtime/sessions/stop",
+                    "/api/runtime/bitrate",
+                    "/api/runtime/system",
+                    "/api/runtime/hdr",
+                    "/api/perf/current",
+                    "/api/apps/close",
+                ):
                     await send_json({
                         "type": "http_res_head",
                         "sid": sid,
@@ -388,6 +1189,8 @@ class EmbeddedTunnelClient:
                 url = f"https://127.0.0.1:{self.local_sunshine_port}{path}"
                 headers = {
                     "Host": f"localhost:{self.local_sunshine_port}",
+                    "Origin": f"https://localhost:{self.local_sunshine_port}",
+                    "Referer": f"https://localhost:{self.local_sunshine_port}/",
                     "Accept": "application/json",
                 }
                 if method.upper() in ("POST", "PUT", "PATCH"):
@@ -412,8 +1215,45 @@ class EmbeddedTunnelClient:
                 headers["Host"] = f"localhost:{self.local_sunshine_port}"
                 req_ssl: Any = False
             else:
+                if _is_stream_path(path):
+                    hdr_self = ""
+                    for k, v in msg.get("headers", []):
+                        if k.lower() == "x-lp-self-node":
+                            hdr_self = str(v or "").strip().lower()
+                            break
+                    my_nid = (self._node_id or str(self.last_welcome.get("node_id") or "")).strip().lower()
+                    is_self_hdr = bool(hdr_self and my_nid and hdr_self == my_nid)
+                    is_self_sdp = (
+                        method.upper() in ("POST", "PATCH")
+                        and "/api/host/stream/webrtc" in path.lower()
+                        and bool(body)
+                        and sdp_contains_own_host_candidate(body)
+                    )
+                    if is_self_hdr or is_self_sdp:
+                        reason_tag = "header" if is_self_hdr else "ice_host_ip"
+                        self._log(f"[防自串流] 已在客户端底层拦截自串流请求 ({reason_tag}): {method} {path}")
+                        err_body = json.dumps(
+                            {
+                                "ok": False,
+                                "error": "self_stream_forbidden",
+                                "message": "已禁止本机对自己串流，防止画面递归捕获导致屏幕卡死",
+                            },
+                            ensure_ascii=False,
+                        ).encode("utf-8")
+                        await send_json(
+                            {
+                                "type": "http_res_head",
+                                "sid": sid,
+                                "status": 403,
+                                "reason": "Forbidden",
+                                "headers": [["Content-Type", "application/json; charset=utf-8"]],
+                            }
+                        )
+                        await send_bin(pack_frame(KIND_HTTP_CHUNK, sid, err_body))
+                        await send_json({"type": "http_res_end", "sid": sid})
+                        return
                 url = f"http://127.0.0.1:{self.local_port}{path}"
-                headers = {k: v for k, v in msg.get("headers", [])}
+                headers = {k: v for k, v in msg.get("headers", []) if k.lower() != "x-lp-self-node"}
                 req_ssl = None
             try:
                 async with local_session.request(
@@ -462,8 +1302,19 @@ class EmbeddedTunnelClient:
                         headers[k] = v
                 ws_ssl: Any = False
             else:
+                if _is_stream_path(path):
+                    hdr_self = ""
+                    for k, v in msg.get("headers", []):
+                        if k.lower() == "x-lp-self-node":
+                            hdr_self = str(v or "").strip().lower()
+                            break
+                    my_nid = (self._node_id or str(self.last_welcome.get("node_id") or "")).strip().lower()
+                    if hdr_self and my_nid and hdr_self == my_nid:
+                        self._log(f"[防自串流] 已在客户端底层拦截自串流 WebSocket: {path}")
+                        await send_json({"type": "ws_err", "sid": sid, "error": "self_stream_forbidden"})
+                        return
                 url = f"ws://127.0.0.1:{self.local_port}{path}"
-                headers = {k: v for k, v in msg.get("headers", [])}
+                headers = {k: v for k, v in msg.get("headers", []) if k.lower() != "x-lp-self-node"}
                 ws_ssl = None
             try:
                 async with local_session.ws_connect(
@@ -512,6 +1363,50 @@ class EmbeddedTunnelClient:
                         lws = local_ws_map.pop(sid, None)
                         if lws:
                             asyncio.create_task(lws.close())
+                    elif t == "game_mode":
+                        gm_en = bool(obj.get("enabled", False))
+                        try:
+                            gm_ttl = float(obj.get("ttl_sec", 30.0) or 30.0)
+                        except Exception:
+                            gm_ttl = 30.0
+                        gm_mouse = bool(obj.get("neutralize_mouse", True))
+                        asyncio.create_task(asyncio.to_thread(self._ime_locker.set_enabled, gm_en, gm_ttl, gm_mouse))
+                    elif t == "overlay_export_req":
+                        req_id = str(obj.get("req_id") or "")
+                        async def _do_export(rid: str = req_id) -> None:
+                            bundle = await asyncio.to_thread(export_overlay_bundle, self._static_dir, __version__)
+                            await send_json(
+                                {
+                                    "type": "overlay_export_resp",
+                                    "req_id": rid,
+                                    "ok": bool(bundle),
+                                    "bundle": bundle,
+                                }
+                            )
+                        asyncio.create_task(_do_export())
+                    elif t == "overlay_sync_push":
+                        bundle = obj.get("bundle")
+                        src_node = str(obj.get("from_node") or "")
+                        async def _do_sync(b: Any = bundle, frm: str = src_node) -> None:
+                            ok, detail, new_rev = await asyncio.to_thread(
+                                apply_overlay_bundle,
+                                self._static_dir,
+                                b,
+                                local_client_version=__version__,
+                                upgrade_only=True,
+                                log=self._log,
+                            )
+                            if ok:
+                                self._log(f"[模块同步] 已从同账号节点 {frm} 热更新前端模块至 r{new_rev}")
+                            await send_json(
+                                {
+                                    "type": "overlay_sync_ack",
+                                    "ok": ok,
+                                    "overlay_rev": new_rev,
+                                    "detail": detail,
+                                }
+                            )
+                        asyncio.create_task(_do_sync())
                 elif msg.type == WSMsgType.BINARY:
                     try:
                         kind, sid, payload = unpack_frame(msg.data)

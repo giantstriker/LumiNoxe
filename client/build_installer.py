@@ -89,36 +89,17 @@ def main() -> int:
         if doc_src.exists():
             shutil.copy2(doc_src, APP_STAGE / doc_name)
 
-    # Pre-embed LumiNoxe Anti-QoS Defaults, Stats HUD & Mobile Touch Controls directly into moonlight-web/package/static
+    # Pre-embed LumiNoxe modular frontend plugin bundle (schema v2) directly into moonlight-web/package/static
     overlay_src = CLIENT_DIR / "assets" / "web_overlay"
     static_dir = mw_dir / "package" / "static"
     stream_html = static_dir / "stream.html"
-    index_html = static_dir / "index.html"
     if overlay_src.is_dir() and stream_html.exists():
-        out_dir = static_dir / "lp-overlay"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        for fname in ("qos_defaults.js", "stats_hud.js", "touch_controls.js"):
-            if (overlay_src / fname).exists():
-                shutil.copy2(overlay_src / fname, out_dir / fname)
-        import re
-        tag_re = r'<script\s+src="\./lp-overlay/(?:qos_defaults|stats_hud|touch_controls)\.js(?:\?[^"]*)?"\s*></script>'
+        from src import __version__ as client_version
         from src.installer import patch_moonlight_js_checked
+        from src.overlay_bundle import seed_overlay_from_assets
 
-        if index_html.exists():
-            itxt = index_html.read_text(encoding="utf-8", errors="ignore")
-            itxt = re.sub(tag_re, "", itxt)
-            itag = '<script src="./lp-overlay/qos_defaults.js?v=30"></script>'
-            itxt = itxt.replace("</head>", itag + "</head>", 1) if "</head>" in itxt else (itag + itxt)
-            index_html.write_text(itxt, encoding="utf-8")
-        htxt = stream_html.read_text(encoding="utf-8", errors="ignore")
-        htxt = re.sub(tag_re, "", htxt)
-        tags = (
-            '<script src="./lp-overlay/qos_defaults.js?v=30"></script>'
-            '<script src="./lp-overlay/stats_hud.js?v=30"></script>'
-            '<script src="./lp-overlay/touch_controls.js?v=30"></script>'
-        )
-        htxt = htxt.replace("</head>", tags + "</head>", 1) if "</head>" in htxt else (tags + htxt)
-        stream_html.write_text(htxt, encoding="utf-8")
+        rev = seed_overlay_from_assets(static_dir, overlay_src, client_version=client_version)
+        print(f"    Embedded LumiNoxe v{client_version} frontend plugin bundle (r{rev})")
         for js_name in ("stream.js", "478.js"):
             jp = static_dir / js_name
             if not jp.exists():

@@ -24,9 +24,9 @@ COPY hub/requirements.txt ./
 RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt \
     || pip install --no-cache-dir -r requirements.txt
 
-# Copy server code, offline CIDR table, and web overlay scripts (persistent state lives in mounted `/data`).
-# 拷贝服务端代码、离线网段表与网页注入脚本（持久化数据存放在运行期挂载的 /data 目录）。
-COPY hub/app.py hub/storage.py hub/templates.py hub/i18n.py hub/captcha.py hub/cn_cidrs.bin hub/qos_defaults.js hub/stats_hud.js hub/touch_controls.js ./
+# Copy server code and offline CIDR table (web overlays are modular and client-hosted; persistent state lives in mounted `/data`).
+# 拷贝服务端代码与离线网段表（前端模块包已完全下沉至客户端并支持同账号互传；持久化数据存放在运行期挂载的 /data 目录）。
+COPY hub/app.py hub/storage.py hub/templates.py hub/i18n.py hub/captcha.py hub/cn_cidrs.bin ./
 COPY entrypoint.py ./
 
 # Supervise both `coturn` and `hub` with [coturn] / [hub] log prefixes.

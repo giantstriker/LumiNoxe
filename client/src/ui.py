@@ -99,6 +99,7 @@ class LumiNoxeClientApp(tk.Tk):
         s.configure("Card.TLabel", background="#ffffff", foreground="#1f2937")
         s.configure("Hint.TLabel", background="#ffffff", foreground="#6b7280", font=("Microsoft YaHei UI", 8))
         s.configure("Card.TCheckbutton", background="#ffffff", foreground="#1f2937")
+        s.map("Card.TCheckbutton", foreground=[("disabled", "#9ca3af")])
         s.configure("TNotebook.Tab", padding=(14, 6), font=("Microsoft YaHei UI", 9, "bold"))
 
     def _build_all_ui(self, cfg: ClientConfig, active_tab: int = 0) -> None:
@@ -397,6 +398,7 @@ class LumiNoxeClientApp(tk.Tk):
             variable=v_sys,
             command=self._on_toggle_system_boot,
             style="Card.TCheckbutton",
+            state=("normal" if is_admin() else "disabled"),
         )
         self._chk_sys_btn.pack(side="left", anchor="w")
         self._sys_badge = tk.Label(
@@ -678,6 +680,7 @@ class LumiNoxeClientApp(tk.Tk):
             sunshine_pass=cfg.sunshine_pass,
             insecure_tls=cfg.insecure_tls,
             disable_system_proxy=cfg.disable_system_proxy,
+            node_id=cfg.assigned.node_id,
             log=self._log,
             on_status=lambda ok, detail: self.after(0, self._on_tunnel_status, ok, detail),
         )
@@ -710,6 +713,8 @@ class LumiNoxeClientApp(tk.Tk):
         self._start_tunnel_btn()
 
     def _update_sys_badge(self, enabled: bool, busy: bool = False) -> None:
+        if hasattr(self, "_chk_sys_btn") and self._chk_sys_btn.winfo_exists():
+            self._chk_sys_btn.configure(state=("disabled" if (busy or not is_admin()) else "normal"))
         if not hasattr(self, "_sys_badge") or not self._sys_badge.winfo_exists():
             return
         if busy:

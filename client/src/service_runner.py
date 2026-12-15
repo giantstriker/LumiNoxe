@@ -188,6 +188,7 @@ def run_system_service() -> int:
                 sunshine_pass=cur_cfg.sunshine_pass,
                 insecure_tls=cur_cfg.insecure_tls,
                 disable_system_proxy=cur_cfg.disable_system_proxy,
+                node_id=cur_cfg.assigned.node_id,
                 log=log,
                 on_status=_on_status,
             )
