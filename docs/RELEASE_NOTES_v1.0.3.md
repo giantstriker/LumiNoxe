@@ -1,10 +1,10 @@
 # LumiNoxe v1.0.3 Release Notes
 
-> **Release Date:** 2026-12-16 | **Overlay Bundle:** `r77` (`schema=2`, 8 modular plugins)
+> **Release Date:** 2026-12-16 | **Overlay Bundle:** `r78` (`schema=2`, 8 modular plugins)
 
 ## Highlights
 
-### 1. Modular Frontend Plugin Runtime & Lossless Peer Sync (`r77`)
+### 1. Modular Frontend Plugin Runtime & Lossless Peer Sync (`r78`)
 - All web enhancements are now modularized into 8 client-hosted plugins (`plugin_core`, `qos_defaults`, `sunshine_sync`, `stats_hud`, `cursor_hide`, `game_mode`, `gyro_motion`, `touch_controls`) with an in-app **Plugin Manager**, subtle per-button micro-serial badges (`#xxxx` / `↑xxxx`), and client version indicators.
 - Nodes signed in under the same account automatically sync the newest frontend plugin bundle through the Hub with zero downtime and no manual reinstallation.
 
@@ -15,6 +15,8 @@
 
 ### 3. Refactored Sidebar, Long-Press `Esc` & Zero Click Pass-Through
 - Independent stream-edge-anchored floating trigger button (`#lp-sidebar-handle`) and 550ms long-press `Esc` to open the sidebar cleanly without leaking `Esc` to the remote game.
+- Priority-grouped 2-column sidebar button layout (`Game Mode / Fullscreen` → `Stats HUD / Mode Switch` → `Hide Cursor / Virtual Keyboard` → `Touch Keys / Gyro` → `AFK / Plugin Manager` → full-width bottom `Exit Stream`).
+- Top notifications dynamically position below the performance Stats HUD (zero overlap) and Game Mode notices fade out cleanly after 10 seconds.
 - Full `#sidebar-root` mouse/pointer/wheel event isolation + Pointer Lock race guards completely eliminate sidebar click pass-through in fullscreen Game Mode.
 - Permanently hides legacy upstream buttons (`Send Keycode`, `Keyboard`, `Lock Mouse`) for a clean 2-column layout.
 
@@ -30,7 +32,7 @@
 - **WebRTC / NAT / Startup Fixes**: Immediate Trickle ICE flushing, W3C `selectedCandidatePairId` transport detection (`P2P(v6)` / `P2P(srflx)` / `TURN(relay)`), single-interface `coturn` `relay-ip` binding, Windows touchscreen `any-pointer: fine` detection, and non-admin disabling of the `SYSTEM` boot service checkbox.
 
 ## Release Artifacts
-- `LumiNoxe-Setup-v1.0.3-win-x64.exe` — Standalone Windows x64 installer (bundles portable Foundation Sunshine + `moonlight-web` v3.0.2 + `r77` modular plugins).
+- `LumiNoxe-Setup-v1.0.3-win-x64.exe` — Standalone Windows x64 installer (bundles portable Foundation Sunshine + `moonlight-web` v3.0.2 + `r78` modular plugins).
 - `LumiNoxe-Server-v1.0.3.tar.gz` — Sanitized Docker server deployment bundle (`luminoxe-hub` + `coturn`).
 - `SHA256SUMS.txt` — SHA-256 verification checksums.
 - Docker Hub multi-arch image (`linux/amd64` + `linux/arm64`): `docker.io/giantsriker/luminoxe:1.0.3` / `latest`.

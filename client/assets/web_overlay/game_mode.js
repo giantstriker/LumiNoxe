@@ -214,7 +214,7 @@
     if (activeCtx) {
       var T = I18N[activeCtx.lang] || I18N.en;
       if (name === "SecurityError" && wantsPointerLock()) {
-        activeCtx.ui.toast(T.cooldown_toast);
+        activeCtx.ui.toast(T.cooldown_toast, { durationMs: 10000 });
       }
       syncRelockHint(activeCtx);
       syncMouseFeelUi(activeCtx.lang);
@@ -673,17 +673,18 @@
       }, 12000);
       syncKeyboardLock(true);
       if (showNotice) {
-        // Delay brief verification so toast reflects ACTUAL pointer lock status!
+        // Delay brief verification so toast reflects ACTUAL pointer lock status,
+        // stays below the top performance HUD (zero overlap), and fades out after 10s!
         setTimeout(function () {
           if (!gameModeOn) return;
-          ctx.ui.toast(document.pointerLockElement ? T.on_toast_locked : T.on_toast_pending);
+          ctx.ui.toast(document.pointerLockElement ? T.on_toast_locked : T.on_toast_pending, { durationMs: 10000 });
         }, 160);
       }
     } else {
       exitNativePointerLock();
       postGameModeSignal(ctx, false, false, false);
       syncKeyboardLock(false);
-      if (showNotice) ctx.ui.toast(T.off_toast);
+      if (showNotice) ctx.ui.toast(T.off_toast, { durationMs: 10000 });
     }
     syncRelockHint(ctx);
     syncMouseFeelUi(ctx.lang);
@@ -809,7 +810,7 @@
         if (lockToastPending) {
           lockToastPending = false;
           var T = I18N[ctx.lang] || I18N.en;
-          ctx.ui.toast(T.locked_toast);
+          ctx.ui.toast(T.locked_toast, { durationMs: 10000 });
         }
       } else {
         if (!gameModeOn) syncKeyboardLock(false);
