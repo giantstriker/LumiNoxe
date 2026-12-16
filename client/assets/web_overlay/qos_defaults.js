@@ -2135,6 +2135,31 @@
           localStorage.setItem(SETTINGS_KEY, JSON.stringify(cfg));
         }
       }
+      // Guard against dead WebRTC Canvas pipeline on Android WebView / mobile / browsers without MediaStreamTrackProcessor:
+      // Turning on "Use Canvas Renderer" forces moonlight-web to exclude the native hardware <video> pipeline (VideoElementRenderer),
+      // causing stream connection to fail or stall when MediaStreamTrackProcessor / WebView Canvas VideoFrame is unsupported.
+      try {
+        var isApkWebView = false;
+        try {
+          isApkWebView = Boolean(
+            window.LumiNoxeAndroid || (window.parent && window.parent !== window && window.parent.LumiNoxeAndroid)
+          );
+        } catch (_ae) {}
+        var avoidWebRtcCanvas =
+          isApkWebView ||
+          /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "") ||
+          typeof window.MediaStreamTrackProcessor !== "function";
+        if (avoidWebRtcCanvas) {
+          var rawCanvasCfg = localStorage.getItem(SETTINGS_KEY);
+          if (rawCanvasCfg) {
+            var cObj = JSON.parse(rawCanvasCfg);
+            if (cObj && cObj.canvasRenderer === true && cObj.dataTransport !== "websocket") {
+              cObj.canvasRenderer = false;
+              localStorage.setItem(SETTINGS_KEY, JSON.stringify(cObj));
+            }
+          }
+        }
+      } catch (_ce) {}
     }
   } catch (_err) {}
 
@@ -2440,6 +2465,18 @@
       } else {
         var reqDt = o.transport === "webrtc" ? "webrtc" : (ms.dataTransport === "webrtc" && !o.forceAuto ? "webrtc" : "auto");
         ms.dataTransport = reqDt;
+        var isApkWv = false;
+        try {
+          isApkWv = Boolean(
+            window.LumiNoxeAndroid || (window.parent && window.parent !== window && window.parent.LumiNoxeAndroid)
+          );
+        } catch (_ae2) {}
+        if (
+          ms.canvasRenderer === true &&
+          (isApkWv || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "") || typeof window.MediaStreamTrackProcessor !== "function")
+        ) {
+          ms.canvasRenderer = false;
+        }
       }
       ms.bitrate = prof.bitrate;
       ms.fps = prof.fps;
@@ -2604,10 +2641,12 @@
           enumerable: wDesc.enumerable,
           get: function () { return wDesc.get.call(this); },
           set: function (v) {
-            if (this.classList && this.classList.contains("video-stream") && wDesc.get.call(this) === Number(v)) {
-              return;
-            }
-            wDesc.set.call(this, v);
+            try {
+              if (this.classList && this.classList.contains("video-stream") && wDesc.get.call(this) === Number(v)) {
+                return;
+              }
+              wDesc.set.call(this, v);
+            } catch (_we) {}
           },
         });
         Object.defineProperty(HTMLCanvasElement.prototype, "height", {
@@ -2615,10 +2654,12 @@
           enumerable: hDesc.enumerable,
           get: function () { return hDesc.get.call(this); },
           set: function (v) {
-            if (this.classList && this.classList.contains("video-stream") && hDesc.get.call(this) === Number(v)) {
-              return;
-            }
-            hDesc.set.call(this, v);
+            try {
+              if (this.classList && this.classList.contains("video-stream") && hDesc.get.call(this) === Number(v)) {
+                return;
+              }
+              hDesc.set.call(this, v);
+            } catch (_he) {}
           },
         });
         HTMLCanvasElement.prototype.__lpCanvasPatched = true;
