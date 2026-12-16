@@ -46,6 +46,11 @@ def register_with_hub(
             timeout=15,
         )
     except requests.exceptions.SSLError as exc:
+        msg_l = str(exc).lower()
+        if "eof occurred in violation of protocol" in msg_l or "ssleoferror" in msg_l or "unexpected eof" in msg_l:
+            raise RuntimeError(
+                f"TLS 握手被中途断开（常见于本机代理/TUN 规则将服务端域名路由到异常节点，或防火墙拦截；请将服务端域名设为直连 DIRECT 后重试）：{exc}"
+            ) from exc
         raise RuntimeError(tr(lang, "err_ssl", detail=exc)) from exc
     except Exception as exc:
         raise RuntimeError(tr(lang, "err_net", url=url, detail=exc)) from exc

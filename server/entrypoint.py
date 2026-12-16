@@ -75,7 +75,11 @@ def _resolve_coturn_conf() -> Path:
     turn_user = os.environ.get("TURN_USER", "luminoxe").strip()
     turn_pass = os.environ.get("TURN_PASS", "").strip()
     turn_min = os.environ.get("TURN_MIN_PORT", "49160").strip()
-    turn_max = os.environ.get("TURN_MAX_PORT", "49200").strip()
+    turn_max = os.environ.get("TURN_MAX_PORT", "49359").strip()
+    turn_auth_secret = os.environ.get("TURN_AUTH_SECRET", "").strip()
+    turns_tls_port = os.environ.get("TURNS_TLS_PORT", "").strip()
+    turns_cert = os.environ.get("TURNS_CERT", "").strip()
+    turns_pkey = os.environ.get("TURNS_PKEY", "").strip()
     relay_ip = _detect_primary_ipv4(public_host)
 
     lines = [
@@ -91,13 +95,29 @@ def _resolve_coturn_conf() -> Path:
         [
             f"realm={turn_realm}",
             "fingerprint",
-            "lt-cred-mech",
-            f"user={turn_user}:{turn_pass}",
+        ]
+    )
+    if turn_auth_secret:
+        lines.extend(["use-auth-secret", f"static-auth-secret={turn_auth_secret}"])
+        _emit("coturn", "Enabled time-limited TURN REST credentials (use-auth-secret)")
+    else:
+        lines.extend(["lt-cred-mech", f"user={turn_user}:{turn_pass}"])
+    if turns_tls_port and turns_cert and turns_pkey and Path(turns_cert).is_file() and Path(turns_pkey).is_file():
+        lines.extend(
+            [
+                f"tls-listening-port={turns_tls_port}",
+                f"cert={turns_cert}",
+                f"pkey={turns_pkey}",
+            ]
+        )
+        _emit("coturn", f"Enabled TURNS TLS listener on port {turns_tls_port}")
+    lines.extend(
+        [
             f"min-port={turn_min}",
             f"max-port={turn_max}",
             "no-multicast-peers",
             "no-cli",
-            "total-quota=40",
+            "total-quota=100",
         ]
     )
     conf = "\n".join(lines) + "\n"
@@ -138,7 +158,7 @@ def main() -> int:
 
     if enable_coturn:
         conf_path = _resolve_coturn_conf()
-        _emit("init", f"Starting coturn (port={os.environ.get('TURN_PORT', '43478')}, relay={os.environ.get('TURN_MIN_PORT', '49160')}-{os.environ.get('TURN_MAX_PORT', '49200')}/udp)...")
+        _emit("init", f"Starting coturn (port={os.environ.get('TURN_PORT', '43478')}, relay={os.environ.get('TURN_MIN_PORT', '49160')}-{os.environ.get('TURN_MAX_PORT', '49359')}/udp)...")
         p_turn = subprocess.Popen(
             ["turnserver", "-c", str(conf_path), "--log-file=stdout"],
             stdout=subprocess.PIPE,

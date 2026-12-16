@@ -19,6 +19,8 @@ a = Analysis(
         'tkinter.ttk',
         'tkinter.scrolledtext',
         'src.service_runner',
+        'src.net_traversal',
+        'src.ota_updater',
     ],
     hookspath=[],
     hooksconfig={},

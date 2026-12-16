@@ -41,6 +41,9 @@ TURN_HOST = os.environ.get("TURN_HOST", "").strip() or PUBLIC_HOST
 TURN_PORT = int(os.environ.get("TURN_PORT", "43478"))
 TURN_USER = os.environ.get("TURN_USER", "luminoxe")
 TURN_PASS = os.environ.get("TURN_PASS", "")
+TURNS_HOST = os.environ.get("TURNS_HOST", "").strip()
+TURNS_PORT = int(os.environ.get("TURNS_PORT", "443") or "443")
+TURN_AUTH_SECRET = os.environ.get("TURN_AUTH_SECRET", "").strip()
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 MAX_STREAMS_PER_USER = max(0, int(os.environ.get("MAX_STREAMS_PER_USER", "1")))
@@ -123,15 +126,24 @@ class TunnelSession:
         self.ws_video_ts: dict[str, collections.deque[float]] = {}
         self.ws_keyframe_flushes: int = 0
         self.ws_dropped_video_packets: int = 0
-        self.js_asset_cache: dict[str, tuple[bytes, str, str]] = {}
+        # Bounded per-session Hub cache for static moonlight-web assets (raw, gz, etag, ct, cache_ctrl)
+        self.js_asset_cache: dict[str, tuple[bytes, bytes | None, str, str, str]] = {}
         self.lan_ip: str = ""
+        self.display_name: str = ""
         self.web_port: int = 0
         self.nat_type: str = ""
         self.has_ipv6: bool = False
+        self.net_profile: dict[str, Any] = {}
+        self.net_epoch: int = 0
         self.client_version: str = ""
         self.overlay_rev: int = 0
         self.plugin_schema: int = 1
+        self.ota_rev: int = 0
+        self.ota_schema: int = 0
         self.overlay_export_futures: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
+        self.ota_export_futures: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
+        self.p2p_probe_futures: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
+        self.punch_futures: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
         self.self_guard_secret: str = secrets.token_hex(24)
         self.closed = False
 
@@ -171,6 +183,15 @@ class TunnelSession:
             if not fut.done():
                 fut.set_result((False, reason))
         for fut in list(self.overlay_export_futures.values()):
+            if not fut.done():
+                fut.set_result(None)
+        for fut in list(self.ota_export_futures.values()):
+            if not fut.done():
+                fut.set_result(None)
+        for fut in list(self.p2p_probe_futures.values()):
+            if not fut.done():
+                fut.set_result(None)
+        for fut in list(self.punch_futures.values()):
             if not fut.done():
                 fut.set_result(None)
         for q in list(self.ws_queues.values()):
@@ -214,6 +235,52 @@ class TunnelSession:
                 self.nat_type = nt
             if "has_ipv6" in msg:
                 self.has_ipv6 = bool(msg.get("has_ipv6"))
+            prof: dict[str, Any] = {}
+            for key in (
+                "nat_level",
+                "nat_label",
+                "mapping_behavior",
+                "filtering_behavior",
+                "mapping_stability",
+                "port_allocation",
+                "port_stride",
+                "multi_egress",
+                "ipv4_addr_type",
+                "ipv4_udp_ok",
+                "ipv6_udp_ok",
+                "ipv6_stun_ok",
+                "possible_cgnat",
+                "double_nat",
+                "recommendation",
+            ):
+                if key in msg:
+                    prof[key] = msg.get(key)
+            if isinstance(msg.get("port_mapping"), dict):
+                pm = msg["port_mapping"]
+                prof["port_mapping"] = {
+                    "active": bool(pm.get("active", False)),
+                    "protocol": str(pm.get("protocol") or "none")[:24],
+                    "mapped_count": int(pm.get("mapped_count") or 0),
+                    "mapping_verified": bool(pm.get("mapping_verified", False)),
+                    "double_nat": bool(pm.get("double_nat", False)),
+                    "pcp_supported": bool(pm.get("pcp_supported", False)),
+                    "natpmp_supported": bool(pm.get("natpmp_supported", False)),
+                    "upnp_supported": bool(pm.get("upnp_supported", False)),
+                }
+            if prof:
+                self.net_profile = prof
+            if self.net_epoch == 0 or bool(msg.get("changed", False)):
+                self.net_epoch += 1
+        elif mtype == "p2p_probe_resp":
+            rid = str(msg.get("req_id") or "")
+            fut = self.p2p_probe_futures.pop(rid, None)
+            if fut and not fut.done():
+                fut.set_result(msg)
+        elif mtype in ("p2p_punch_ready", "p2p_punch_result"):
+            rid = str(msg.get("req_id") or "")
+            fut = self.punch_futures.pop(rid, None)
+            if fut and not fut.done():
+                fut.set_result(msg)
         elif mtype == "overlay_export_resp":
             rid = str(msg.get("req_id") or "")
             fut = self.overlay_export_futures.pop(rid, None)
@@ -224,6 +291,18 @@ class TunnelSession:
                 rev = int(msg.get("overlay_rev") or 0)
                 if rev > self.overlay_rev:
                     self.overlay_rev = rev
+            except Exception:
+                pass
+        elif mtype == "ota_export_resp":
+            rid = str(msg.get("req_id") or "")
+            fut = self.ota_export_futures.pop(rid, None)
+            if fut and not fut.done():
+                fut.set_result(msg.get("bundle") if msg.get("ok") else None)
+        elif mtype == "ota_sync_ack":
+            try:
+                rev = int(msg.get("ota_rev") or 0)
+                if msg.get("ok") and rev > self.ota_rev:
+                    self.ota_rev = rev
             except Exception:
                 pass
 
@@ -648,6 +727,235 @@ async def _coordinate_owner_overlay_sync(app: web.Application, owner: str, sessi
         except Exception:
             pass
 
+
+_OTA_PATH_RE = re.compile(
+    r"^(?:src/[a-z_][a-z0-9_]{0,47}\.py|assets/web_overlay/[a-z0-9][a-z0-9_-]{0,47}\.(?:js|json))$"
+)
+_OTA_MAX_B64 = 2 * 1024 * 1024
+
+
+def _validate_peer_ota_bundle(bundle: Any) -> tuple[bool, str]:
+    if not isinstance(bundle, dict):
+        return False, "invalid_bundle"
+    try:
+        schema = int(bundle.get("schema") or 0)
+        rev = int(bundle.get("ota_rev") or 0)
+    except Exception:
+        return False, "invalid_meta"
+    if schema != 1 or rev <= 0 or rev > 1_000_000:
+        return False, "invalid_schema_or_rev"
+    b64 = bundle.get("payload_gz_b64")
+    exp_sha = str(bundle.get("payload_sha256") or "").strip().lower()
+    manifest = bundle.get("files_manifest")
+    if not isinstance(b64, str) or not b64 or len(b64) > _OTA_MAX_B64:
+        return False, "invalid_payload_size"
+    if not isinstance(manifest, list) or not manifest or len(manifest) > 64:
+        return False, "invalid_manifest"
+    try:
+        gz = base64.b64decode(b64.encode("ascii"), validate=True)
+    except Exception:
+        return False, "invalid_base64"
+    if exp_sha and hashlib.sha256(gz).hexdigest() != exp_sha:
+        return False, "payload_sha256_mismatch"
+    try:
+        fmap = json.loads(gzip.decompress(gz).decode("utf-8"))
+    except Exception:
+        return False, "decompress_failed"
+    if not isinstance(fmap, dict):
+        return False, "invalid_files_map"
+    seen: set[str] = set()
+    for ent in manifest:
+        if not isinstance(ent, dict):
+            return False, "bad_entry"
+        rel = str(ent.get("path") or "").strip()
+        if not _OTA_PATH_RE.match(rel) or rel in seen:
+            return False, f"disallowed_path:{rel}"
+        seen.add(rel)
+        txt = fmap.get(rel)
+        if not isinstance(txt, str):
+            return False, f"missing_file:{rel}"
+        raw = txt.encode("utf-8")
+        if len(raw) > 512 * 1024:
+            return False, f"file_too_large:{rel}"
+        if hashlib.sha256(raw).hexdigest() != str(ent.get("sha256") or "").strip().lower():
+            return False, f"sha256_mismatch:{rel}"
+    if "src/__init__.py" not in seen or "src/tunnel.py" not in seen:
+        return False, "missing_core_modules"
+    return True, "ok"
+
+
+def _owner_ota_cache_path(owner: str) -> Path:
+    safe = re.sub(r"[^a-zA-Z0-9_.-]", "_", owner or "default")[:64]
+    return DATA_DIR / "client_ota" / f"{safe}.json"
+
+
+def _load_owner_ota_cache(app: web.Application, owner: str) -> dict[str, Any] | None:
+    cache: dict[str, dict[str, Any]] = app["ota_cache"]
+    if owner in cache:
+        return cache[owner]
+    p = _owner_ota_cache_path(owner)
+    if not p.is_file():
+        return None
+    try:
+        bundle = json.loads(p.read_text(encoding="utf-8"))
+        ok, _ = _validate_peer_ota_bundle(bundle)
+        if ok:
+            cache[owner] = bundle
+            return bundle
+    except Exception:
+        pass
+    return None
+
+
+def _save_owner_ota_cache(app: web.Application, owner: str, bundle: dict[str, Any]) -> None:
+    app["ota_cache"][owner] = bundle
+    p = _owner_ota_cache_path(owner)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+        os.replace(str(tmp), str(p))
+    except Exception:
+        pass
+
+
+async def _request_ota_export(session: TunnelSession, timeout: float = 12.0) -> dict[str, Any] | None:
+    rid = uuid.uuid4().hex[:12]
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[dict[str, Any] | None] = loop.create_future()
+    session.ota_export_futures[rid] = fut
+    try:
+        await session.send_json({"type": "ota_export_req", "req_id": rid})
+        return await asyncio.wait_for(fut, timeout=timeout)
+    except Exception:
+        return None
+    finally:
+        session.ota_export_futures.pop(rid, None)
+
+
+async def _push_ota_to_owner_peers(
+    app: web.Application,
+    owner: str,
+    bundle: dict[str, Any],
+    source_node: str,
+    exclude_session: TunnelSession | None = None,
+) -> int:
+    new_rev = int(bundle["ota_rev"])
+    new_schema = int(bundle.get("schema") or 1)
+    pushed = 0
+    tunnels: dict[str, TunnelSession] = app["tunnels"]
+    for other in list(tunnels.values()):
+        if (
+            other is not exclude_session
+            and not other.closed
+            and other.owner == owner
+            and 0 < other.ota_rev < new_rev
+            and other.ota_schema >= new_schema
+        ):
+            try:
+                await other.send_json(
+                    {
+                        "type": "ota_sync_push",
+                        "from_node": source_node,
+                        "bundle": bundle,
+                    }
+                )
+                pushed += 1
+            except Exception:
+                pass
+    return pushed
+
+
+async def _coordinate_owner_ota_sync(app: web.Application, owner: str, session: TunnelSession) -> None:
+    """Coordinate same-account client OTA patch distribution (~150KB incremental updates)."""
+    if session.closed or session.ota_rev <= 0 or session.ota_schema <= 0:
+        return
+    cached = _load_owner_ota_cache(app, owner)
+    cached_rev = int(cached.get("ota_rev") or 0) if cached else 0
+
+    if session.ota_rev > cached_rev:
+        bundle = await _request_ota_export(session)
+        if not bundle:
+            return
+        ok, err = _validate_peer_ota_bundle(bundle)
+        if not ok:
+            print(f"[hub] Rejected client OTA bundle from {session.node_id}: {err}")
+            return
+        new_rev = int(bundle["ota_rev"])
+        if new_rev > cached_rev:
+            _save_owner_ota_cache(app, owner, bundle)
+            kb = round(int(bundle.get("compressed_size") or 0) / 1024.0, 1)
+            print(
+                f"[hub] Cached same-account client OTA ota_r{new_rev} "
+                f"(v{bundle.get('client_version', '')}, {kb} KB) from {owner}/{session.node_id}"
+            )
+            await _push_ota_to_owner_peers(app, owner, bundle, session.node_id, exclude_session=session)
+    elif cached and 0 < session.ota_rev < cached_rev and session.ota_schema >= int(cached.get("schema") or 1):
+        try:
+            await session.send_json(
+                {
+                    "type": "ota_sync_push",
+                    "from_node": "account-cache",
+                    "bundle": cached,
+                }
+            )
+        except Exception:
+            pass
+
+
+async def handle_ota_status_get(request: web.Request) -> web.Response:
+    u = current_user(request)
+    if not u:
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    owner = u["username"]
+    cached = _load_owner_ota_cache(request.app, owner)
+    tunnels: dict[str, TunnelSession] = request.app["tunnels"]
+    nodes_info = [
+        {
+            "node_id": s.node_id,
+            "client_version": s.client_version,
+            "overlay_rev": s.overlay_rev,
+            "ota_rev": s.ota_rev,
+            "ota_schema": s.ota_schema,
+        }
+        for s in tunnels.values()
+        if s.owner == owner and not s.closed
+    ]
+    return web.json_response(
+        {
+            "ok": True,
+            "cached_ota_rev": int(cached.get("ota_rev") or 0) if cached else 0,
+            "cached_client_version": str(cached.get("client_version") or "") if cached else "",
+            "cached_compressed_size": int(cached.get("compressed_size") or 0) if cached else 0,
+            "online_nodes": nodes_info,
+        }
+    )
+
+
+async def handle_ota_upload_post(request: web.Request) -> web.Response:
+    """Owner-authenticated manual OTA bundle upload -> caches & immediately pushes to online nodes."""
+    u = current_user(request)
+    if not u:
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    try:
+        bundle = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
+    ok, err = _validate_peer_ota_bundle(bundle)
+    if not ok:
+        return web.json_response({"ok": False, "error": err}, status=400)
+    owner = u["username"]
+    _save_owner_ota_cache(request.app, owner, bundle)
+    pushed = await _push_ota_to_owner_peers(request.app, owner, bundle, "manual_upload")
+    return web.json_response(
+        {
+            "ok": True,
+            "ota_rev": int(bundle["ota_rev"]),
+            "client_version": str(bundle.get("client_version") or ""),
+            "pushed_nodes": pushed,
+        }
+    )
+
 _MOONLIGHT_JS_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "setCanvasSize",
@@ -703,7 +1011,11 @@ _MOONLIGHT_STREAM_ICE_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]
         (
             (
                 'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp})}',
+                'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp}),window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onAnswer&&window.__LP_ICE_DIAG__.onAnswer(e),this.sendIceCandidates()}',
+            ),
+            (
                 'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp}),this.sendIceCandidates()}',
+                'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp}),window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onAnswer&&window.__LP_ICE_DIAG__.onAnswer(e),this.sendIceCandidates()}',
             ),
         ),
     ),
@@ -712,7 +1024,11 @@ _MOONLIGHT_STREAM_ICE_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]
         (
             (
                 'onIceCandidate(e){var t;if(!e.candidate)return void(null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"));const n=e.candidate.toJSON().candidate;n&&this.pendingIceCandidates.push(n)}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;this.iceCandidateSendTimer=null,null!=this.iceCandidateSendTimer&&ys().clearTimeout(this.iceCandidateSendTimer);for(const t of this.pendingIceCandidates)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);if(this.location&&this.pendingIceCandidates.length>0){const e=this.pendingIceCandidates.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:e,response:"ignore"}),this.pendingIceCandidates=[]}"complete"!=this.peer.iceGatheringState&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,2e3))})}',
+                'onIceCandidate(e){var t;const n=e&&e.candidate&&e.candidate.toJSON?e.candidate.toJSON().candidate:"";if(!e.candidate||!n)return null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"),void(this.location&&this.pendingIceCandidates.length>0&&this.sendIceCandidates());window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onCandidate&&window.__LP_ICE_DIAG__.onCandidate(n),this.pendingIceCandidates.push(n),this.location&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;if(null!=this.iceCandidateSendTimer&&(ys().clearTimeout(this.iceCandidateSendTimer),this.iceCandidateSendTimer=null),this._iceSending||"closed"==this.peer.connectionState)return;if(this.location&&this.pendingIceCandidates.length>0){this._iceSending=!0;const n=this.pendingIceCandidates.splice(0);for(const t of n)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);try{const t=n.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:t,response:"ignore"}),this._iceRetry=0,window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onPatchSent&&window.__LP_ICE_DIAG__.onPatchSent(n.length)}catch(t){this.pendingIceCandidates.unshift(...n),this._iceRetry=(this._iceRetry||0)+1,this._iceRetry<=5&&"closed"!=this.peer.connectionState&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,300*this._iceRetry))}finally{this._iceSending=!1}this.location&&this.pendingIceCandidates.length>0&&"closed"!=this.peer.connectionState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}else!this.location&&"complete"!=this.peer.iceGatheringState&&"closed"!=this.peer.connectionState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,150))})}',
+            ),
+            (
                 'onIceCandidate(e){var t;if(!e.candidate)return null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"),void(this.location&&this.pendingIceCandidates.length>0&&this.sendIceCandidates());const n=e.candidate.toJSON().candidate;n&&(this.pendingIceCandidates.push(n),this.location&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30)))}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;if(null!=this.iceCandidateSendTimer&&(ys().clearTimeout(this.iceCandidateSendTimer),this.iceCandidateSendTimer=null),this._iceSending)return;if(this.location&&this.pendingIceCandidates.length>0){this._iceSending=!0;const n=this.pendingIceCandidates.splice(0);for(const t of n)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);try{const t=n.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:t,response:"ignore"}),this._iceRetry=0}catch(t){this.pendingIceCandidates.unshift(...n),this._iceRetry=(this._iceRetry||0)+1,this._iceRetry<=5&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,300*this._iceRetry))}finally{this._iceSending=!1}this.location&&this.pendingIceCandidates.length>0&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}else!this.location&&"complete"!=this.peer.iceGatheringState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,150))})}',
+                'onIceCandidate(e){var t;const n=e&&e.candidate&&e.candidate.toJSON?e.candidate.toJSON().candidate:"";if(!e.candidate||!n)return null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"),void(this.location&&this.pendingIceCandidates.length>0&&this.sendIceCandidates());window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onCandidate&&window.__LP_ICE_DIAG__.onCandidate(n),this.pendingIceCandidates.push(n),this.location&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;if(null!=this.iceCandidateSendTimer&&(ys().clearTimeout(this.iceCandidateSendTimer),this.iceCandidateSendTimer=null),this._iceSending||"closed"==this.peer.connectionState)return;if(this.location&&this.pendingIceCandidates.length>0){this._iceSending=!0;const n=this.pendingIceCandidates.splice(0);for(const t of n)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);try{const t=n.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:t,response:"ignore"}),this._iceRetry=0,window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onPatchSent&&window.__LP_ICE_DIAG__.onPatchSent(n.length)}catch(t){this.pendingIceCandidates.unshift(...n),this._iceRetry=(this._iceRetry||0)+1,this._iceRetry<=5&&"closed"!=this.peer.connectionState&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,300*this._iceRetry))}finally{this._iceSending=!1}this.location&&this.pendingIceCandidates.length>0&&"closed"!=this.peer.connectionState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}else!this.location&&"complete"!=this.peer.iceGatheringState&&"closed"!=this.peer.connectionState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,150))})}',
             ),
         ),
     ),
@@ -1302,11 +1618,13 @@ async def handle_tunnel_ws(request: web.Request) -> web.WebSocketResponse:
             pass
 
     session = TunnelSession(nid, u["username"], ip, ws)
+    session.display_name = display_name or str(node.get("display_name") or nid)
     raw_lan_ip = str(hello.get("lan_ip", "")).strip()
     if raw_lan_ip:
         try:
             lan_addr = ipaddress.IPv4Address(raw_lan_ip)
-            if lan_addr.is_private and not lan_addr.is_loopback and not lan_addr.is_link_local and not lan_addr.is_unspecified:
+            is_tun_fake = lan_addr in ipaddress.ip_network("198.18.0.0/15") or lan_addr in ipaddress.ip_network("100.64.0.0/10")
+            if lan_addr.is_private and not is_tun_fake and not lan_addr.is_loopback and not lan_addr.is_link_local and not lan_addr.is_unspecified:
                 session.lan_ip = str(lan_addr)
         except Exception:
             pass
@@ -1329,6 +1647,18 @@ async def handle_tunnel_ws(request: web.Request) -> web.WebSocketResponse:
             session.plugin_schema = ps
     except Exception:
         pass
+    try:
+        orv = int(hello.get("ota_rev", 0) or 0)
+        if 0 <= orv <= 1_000_000:
+            session.ota_rev = orv
+    except Exception:
+        pass
+    try:
+        osc = int(hello.get("ota_schema", 0) or 0)
+        if 0 <= osc <= 100:
+            session.ota_schema = osc
+    except Exception:
+        pass
     tunnels[nid] = session
 
     await session.send_json(
@@ -1345,6 +1675,8 @@ async def handle_tunnel_ws(request: web.Request) -> web.WebSocketResponse:
 
     if session.overlay_rev > 0:
         asyncio.create_task(_coordinate_owner_overlay_sync(request.app, u["username"], session))
+    if session.ota_rev > 0 and session.ota_schema > 0:
+        asyncio.create_task(_coordinate_owner_ota_sync(request.app, u["username"], session))
 
     try:
         async for msg in ws:
@@ -1815,6 +2147,15 @@ async def handle_node_stream_claim(request: web.Request) -> web.Response:
         v_ip=v_ip,
         transport="pending",
     )
+    request.app.setdefault("relay_traffic", {})[(uname, nid)] = {
+        "server_wss_bytes": 0,
+        "reported_turn_bytes": 0,
+        "reported_wss_bytes": 0,
+        "reported_local_helper_bytes": 0,
+        "reported_p2p_direct_bytes": 0,
+        "transport": "pending",
+        "started_ts": int(time.time()),
+    }
     return web.json_response(
         {
             "ok": True,
@@ -1916,14 +2257,54 @@ async def handle_node_stream_lease(request: web.Request) -> web.Response:
             _, k_reason = request.app["kicked_claims"][claim_id]
             return web.json_response({"ok": True, "kicked": True, "reason": k_reason, "gen": cur_gen})
 
+    rt_map = request.app.setdefault("relay_traffic", {})
+    rt_rec = rt_map.setdefault(
+        node_key,
+        {
+            "server_wss_bytes": 0,
+            "reported_turn_bytes": 0,
+            "reported_wss_bytes": 0,
+            "reported_local_helper_bytes": 0,
+            "reported_p2p_direct_bytes": 0,
+            "transport": "pending",
+            "started_ts": int(time.time()),
+        },
+    )
+    def _safe_u64(v: Any) -> int:
+        try:
+            n = int(float(v))
+            return max(0, min(10**14, n))
+        except Exception:
+            return 0
+    if "turn_relay_bytes" in body:
+        rt_rec["reported_turn_bytes"] = max(int(rt_rec.get("reported_turn_bytes") or 0), _safe_u64(body.get("turn_relay_bytes")))
+    if "wss_relay_bytes" in body:
+        rt_rec["reported_wss_bytes"] = max(int(rt_rec.get("reported_wss_bytes") or 0), _safe_u64(body.get("wss_relay_bytes")))
+    if "local_helper_bytes" in body:
+        rt_rec["reported_local_helper_bytes"] = max(int(rt_rec.get("reported_local_helper_bytes") or 0), _safe_u64(body.get("local_helper_bytes")))
+    if "p2p_direct_bytes" in body:
+        rt_rec["reported_p2p_direct_bytes"] = max(int(rt_rec.get("reported_p2p_direct_bytes") or 0), _safe_u64(body.get("p2p_direct_bytes")))
+    if transport:
+        rt_rec["transport"] = transport
+
+    eff_tr = transport or str(rt_rec.get("transport") or "pending")
     return web.json_response(
         {
             "ok": True,
             "kicked": False,
             "renewed": renewed,
             "gen": cur_gen,
-            "transport": transport or "pending",
+            "transport": eff_tr,
             "claim_id": str((cur_meta or {}).get("claim_id") or claim_id),
+            "server_relay": {
+                "server_wss_bytes": int(rt_rec.get("server_wss_bytes") or 0),
+                "reported_turn_bytes": int(rt_rec.get("reported_turn_bytes") or 0),
+                "reported_wss_bytes": int(rt_rec.get("reported_wss_bytes") or 0),
+                "reported_local_helper_bytes": int(rt_rec.get("reported_local_helper_bytes") or 0),
+                "reported_p2p_direct_bytes": int(rt_rec.get("reported_p2p_direct_bytes") or 0),
+                "quota_counted": eff_tr in ("relay", "ws"),
+                "transport": eff_tr,
+            },
         }
     )
 
@@ -1967,6 +2348,7 @@ async def handle_node_lan_info(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": "node_offline"}, status=503)
     lan_url = f"http://{session.lan_ip}:{session.web_port}/n/{nid}/" if (session.lan_ip and session.web_port) else ""
     same_pub, same_sub = _check_same_network(session.ip, session.lan_ip, client_ip(request))
+    np = session.net_profile or {}
     return web.json_response(
         {
             "ok": True,
@@ -1978,8 +2360,923 @@ async def handle_node_lan_info(request: web.Request) -> web.Response:
             "same_lan_subnet": same_sub,
             "host_nat": session.nat_type or "unknown",
             "host_ipv6": bool(session.has_ipv6),
+            "host_ipv6_udp_ok": bool(np.get("ipv6_udp_ok", session.has_ipv6)),
+            "mapping_behavior": np.get("mapping_behavior", "unknown"),
+            "mapping_stability": np.get("mapping_stability", "unknown"),
+            "possible_cgnat": bool(np.get("possible_cgnat", False)),
+            "double_nat": bool(np.get("double_nat", False)),
+            "port_mapping": np.get("port_mapping") or {},
+            "recommendation": np.get("recommendation", ""),
+            "net_epoch": int(session.net_epoch),
+            "turns_configured": bool(TURNS_HOST),
         }
     )
+
+
+def _mint_ephemeral_turn_cred(owner: str, node_id: str, ttl_secs: int = 86400) -> tuple[str, str] | None:
+    """Generate RFC / coturn REST time-limited HMAC-SHA1 TURN credentials when TURN_AUTH_SECRET is configured."""
+    if not TURN_AUTH_SECRET:
+        return None
+    expiry = int(time.time()) + max(300, int(ttl_secs))
+    safe_owner = re.sub(r"[^a-zA-Z0-9_.-]", "", owner or "u")[:24] or "u"
+    safe_nid = re.sub(r"[^a-zA-Z0-9_.-]", "", node_id or "n")[:24] or "n"
+    username = f"{expiry}:{safe_owner}:{safe_nid}"
+    digest = hmac.new(TURN_AUTH_SECRET.encode("utf-8"), username.encode("utf-8"), hashlib.sha1).digest()
+    credential = base64.b64encode(digest).decode("ascii")
+    return username, credential
+
+
+def _enrich_webrtc_link_headers(
+    resp_headers: list[list[str]],
+    owner: str,
+    node_id: str,
+) -> list[list[str]]:
+    """Enrich WHEP OPTIONS Link headers for browsers:
+    - Adds `turn:HOST:PORT?transport=tcp` alongside `?transport=udp` (helps UDP-blocked campus/corporate nets)
+    - Adds `turns:TURNS_HOST:TURNS_PORT?transport=tcp` when TURNS_HOST is configured
+    - Replaces static TURN credentials with time-limited HMAC credentials when TURN_AUTH_SECRET is set
+    """
+    eph = _mint_ephemeral_turn_cred(owner, node_id)
+    out: list[list[str]] = []
+    has_tcp_turn = False
+    has_turns = False
+    has_v6_stun = False
+    turn_udp_templates: list[tuple[str, str, str]] = []  # (host_port, user, cred)
+
+    for k, v in resp_headers:
+        if k.lower() != "link":
+            out.append([k, v])
+            continue
+        val = str(v)
+        val_low = val.lower()
+        if "transport=tcp" in val_low and "turn:" in val_low:
+            has_tcp_turn = True
+        if "turns:" in val_low:
+            has_turns = True
+        if "stun.cloudflare.com" in val_low or "stun.nextcloud.com" in val_low:
+            has_v6_stun = True
+        if eph and ("<turn:" in val_low or "<turns:" in val_low):
+            val = re.sub(r'username="[^"]*"', f'username="{eph[0]}"', val)
+            val = re.sub(r'credential="[^"]*"', f'credential="{eph[1]}"', val)
+        out.append([k, val])
+        m = re.search(
+            r'<turn:([^?>]+)\?transport=udp>;\s*rel="ice-server"(?:;\s*username="([^"]*)")?(?:;\s*credential="([^"]*)")?',
+            val,
+            re.IGNORECASE,
+        )
+        if m:
+            turn_udp_templates.append((m.group(1), m.group(2) or TURN_USER, m.group(3) or TURN_PASS))
+
+    # Append dual-stack IPv6-capable STUN for browsers so Chrome/Edge reveals real IPv6 srflx even behind mDNS privacy
+    if not has_v6_stun:
+        out.append(["Link", '<stun:stun.cloudflare.com:3478>; rel="ice-server"'])
+
+    # Append TURN TCP fallback for each advertised TURN UDP server
+    if not has_tcp_turn and turn_udp_templates:
+        seen_hp: set[str] = set()
+        for hp, u_name, u_cred in turn_udp_templates:
+            if hp in seen_hp:
+                continue
+            seen_hp.add(hp)
+            if eph:
+                u_name, u_cred = eph
+            out.append(
+                [
+                    "Link",
+                    f'<turn:{hp}?transport=tcp>; rel="ice-server"; username="{u_name}"; credential="{u_cred}"',
+                ]
+            )
+
+    # Append TURNS 443 TLS fallback when configured on Hub
+    if not has_turns and TURNS_HOST:
+        u_name, u_cred = eph if eph else (TURN_USER, TURN_PASS)
+        if u_name and u_cred:
+            out.append(
+                [
+                    "Link",
+                    f'<turns:{TURNS_HOST}:{TURNS_PORT}?transport=tcp>; rel="ice-server"; username="{u_name}"; credential="{u_cred}"',
+                ]
+            )
+    return out
+
+
+def _compute_adaptive_p2p_plan(session: TunnelSession, browser_caps: dict[str, Any]) -> dict[str, Any]:
+    """Tailscale / libp2p DCUtR adaptive connection strategy combining Host NetCheck + Browser capabilities."""
+    np = session.net_profile or {}
+    pm = np.get("port_mapping") if isinstance(np.get("port_mapping"), dict) else {}
+    host_nat = (session.nat_type or "unknown").lower()
+    host_v6 = bool(session.has_ipv6) and bool(np.get("ipv6_udp_ok", True))
+    host_mapped = bool(pm.get("mapping_verified", False))
+
+    b_nat = str(browser_caps.get("browser_nat") or "unknown").strip().lower()
+    b_v6 = bool(browser_caps.get("browser_ipv6", False))
+    b_udp_ok = bool(browser_caps.get("browser_udp_ok", True))
+    b_mdns_only = bool(browser_caps.get("browser_mdns_only", False))
+    b_recent_p2p_fail = bool(browser_caps.get("recent_p2p_fail", False))
+    b_prev_p2p_ok = bool(browser_caps.get("prev_p2p_ok", False))
+
+    single_sided_turn = host_nat in ("open", "cone", "symmetric")
+
+    # 1. Browser UDP blocked -> skip P2P-first, go straight to TURN TCP/TLS
+    if (not b_udp_ok) or b_nat == "blocked" or host_nat == "blocked":
+        return {
+            "strategy": "standard",
+            "prefer": "turn_tcp_tls",
+            "stage1_timeout_ms": 0,
+            "single_sided_turn": False if host_nat == "blocked" else single_sided_turn,
+            "enable_bg_upgrade": True,
+            "reason": "udp_restricted",
+        }
+
+    # 2. Recent P2P stage-1 failure -> immediate standard ICE (no extra wait), rely on background probe upgrade
+    if b_recent_p2p_fail:
+        return {
+            "strategy": "standard",
+            "prefer": "turn_fast",
+            "stage1_timeout_ms": 0,
+            "single_sided_turn": single_sided_turn,
+            "enable_bg_upgrade": True,
+            "reason": "recent_p2p_fail_cooldown",
+        }
+
+    # 3. Host has public IPv4 or verified PCP/NAT-PMP/UPnP mapping -> IPv4 direct wins even vs 4G/5G symmetric NAT!
+    if host_nat == "open" or host_mapped:
+        return {
+            "strategy": "p2p_first",
+            "prefer": "ipv4_direct" if host_nat == "open" else "port_mapped_ipv4",
+            "stage1_timeout_ms": 3400,
+            "single_sided_turn": single_sided_turn,
+            "enable_bg_upgrade": True,
+            "reason": "host_public_or_mapped_ipv4",
+        }
+
+    # 4. Dual IPv6 (or host IPv6 + browser mDNS/unknown hiding IPv6) -> IPv6 direct priority!
+    if host_v6 and (b_v6 or b_mdns_only or b_prev_p2p_ok):
+        return {
+            "strategy": "p2p_first",
+            "prefer": "ipv6_direct",
+            "stage1_timeout_ms": 3500,
+            "single_sided_turn": single_sided_turn,
+            "enable_bg_upgrade": True,
+            "reason": "ipv6_direct_preferred",
+        }
+
+    # 5. Both strict symmetric NAT without IPv6 or verified mapping -> immediate relay, let background probe watch
+    if host_nat == "symmetric" and b_nat == "symmetric":
+        return {
+            "strategy": "standard",
+            "prefer": "turn_fast",
+            "stage1_timeout_ms": 0,
+            "single_sided_turn": single_sided_turn,
+            "enable_bg_upgrade": True,
+            "reason": "dual_symmetric_fast_relay",
+        }
+
+    # 6. Symmetric host + Cone/Open browser, or previously proven P2P path -> P2P-first to avoid TURN front-running
+    if (host_nat == "symmetric" and b_nat in ("cone", "open")) or b_prev_p2p_ok:
+        return {
+            "strategy": "p2p_first",
+            "prefer": "standard_ice",
+            "stage1_timeout_ms": 3500,
+            "single_sided_turn": single_sided_turn,
+            "enable_bg_upgrade": True,
+            "reason": "asymmetric_or_proven_p2p",
+        }
+
+    # 7. Default (e.g. Cone <-> Cone / unknown): fast standard ICE with background upgrade enabled
+    return {
+        "strategy": "standard",
+        "prefer": "standard_ice",
+        "stage1_timeout_ms": 0,
+        "single_sided_turn": single_sided_turn,
+        "enable_bg_upgrade": True,
+        "reason": "default_standard_ice",
+    }
+
+
+async def handle_node_p2p_coordinate_post(request: web.Request) -> web.Response:
+    """libp2p DCUtR-style pre-stream coordination: exchange browser/host NetCheck, warm up host
+    mapping over WSS tunnel, and return an adaptive connection strategy."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+
+    # Fire-and-forget host warmup via WSS reverse tunnel before WebRTC Offer hits moonlight-web
+    try:
+        await session.send_json(
+            {
+                "type": "p2p_prepare",
+                "browser_nat": str(body.get("browser_nat") or "unknown")[:24],
+                "browser_ipv6": bool(body.get("browser_ipv6", False)),
+            }
+        )
+    except Exception:
+        pass
+
+    plan = _compute_adaptive_p2p_plan(session, body)
+    viewer_ip = client_ip(request)
+    local_helper_nid = str(request.headers.get("X-LP-Local-Helper") or body.get("local_helper_node_id") or "").strip()
+    helper_sess = _find_lan_helper_session(request.app, session, viewer_ip, preferred_helper_nid=local_helper_nid)
+    lan_helper_info = _build_lan_helper_info(request.app, session, helper_sess)
+    if helper_sess is not None:
+        plan["lan_helper_available"] = True
+        plan["helper_node_id"] = helper_sess.node_id
+        if plan.get("reason") == "dual_symmetric_fast_relay":
+            plan["prefer"] = "lan_helper_punch"
+            plan["reason"] = "lan_helper_aggressive_punch_available"
+    return web.json_response(
+        {
+            "ok": True,
+            "node_id": nid,
+            "net_epoch": int(session.net_epoch),
+            "plan": plan,
+            "host_netcheck": {
+                "host_nat": session.nat_type or "unknown",
+                "host_ipv6": bool(session.has_ipv6),
+                **(session.net_profile or {}),
+            },
+            "lan_helper": lan_helper_info,
+        }
+    )
+
+
+def _find_lan_helper_session(
+    app: web.Application,
+    host_session: TunnelSession,
+    viewer_ip: str,
+    preferred_helper_nid: str = "",
+) -> TunnelSession | None:
+    """Find an online same-account LumiNoxe client sitting on the controlling browser's LAN
+    (excluding the target host itself) so Helper B <-> Host A can perform native aggressive P2P punching.
+    When `preferred_helper_nid` is reported from browser's local 127.0.0.1:47999 identity probe,
+    it is matched directly even if browser and client use different egress IPs (proxy/VPN/dual-stack)."""
+    tunnels: dict[str, TunnelSession] = app.get("tunnels", {})
+    pref_nid = (preferred_helper_nid or "").strip()
+    if pref_nid and pref_nid != host_session.node_id and NODE_ID_RE.match(pref_nid):
+        pref = tunnels.get(pref_nid)
+        if (
+            pref is not None
+            and not pref.closed
+            and pref.owner == host_session.owner
+            and pref.lan_ip
+            and not pref.lan_ip.startswith("127.")
+        ):
+            return pref
+    best: TunnelSession | None = None
+    best_score = -1
+    for cand in tunnels.values():
+        if cand.closed or cand.owner != host_session.owner or cand.node_id == host_session.node_id:
+            continue
+        if not cand.lan_ip or cand.lan_ip.startswith("127."):
+            continue
+        same_pub, same_sub = _check_same_network(cand.ip, cand.lan_ip, viewer_ip)
+        if not (same_pub or same_sub):
+            continue
+        np = cand.net_profile or {}
+        pm = np.get("port_mapping") if isinstance(np.get("port_mapping"), dict) else {}
+        nl = int(np.get("nat_level") or 0)
+        score = 10
+        if same_sub:
+            score += 30
+        if cand.ota_rev >= 13:
+            score += 25
+        elif cand.ota_rev >= 6:
+            score += 15
+        if cand.has_ipv6 and bool(np.get("ipv6_udp_ok", False)):
+            score += 15
+        if pm.get("mapping_verified"):
+            score += 15
+        if nl in (6, 1, 2, 3, 5):
+            score += 10
+        if score > best_score:
+            best_score = score
+            best = cand
+    return best
+
+
+def _build_lan_helper_info(
+    app: web.Application,
+    host_session: TunnelSession,
+    helper_sess: TunnelSession | None,
+) -> dict[str, Any]:
+    last_p = (app.get("helper_punch_last") or {}).get(host_session.node_id)
+    if helper_sess is None:
+        return {"available": False, "last_punch": last_p}
+    hnp = helper_sess.net_profile or {}
+    return {
+        "available": True,
+        "helper_node_id": helper_sess.node_id,
+        "helper_display_name": helper_sess.display_name or helper_sess.node_id,
+        "helper_lan_ip": helper_sess.lan_ip,
+        "helper_nat_type": helper_sess.nat_type or "unknown",
+        "helper_nat_level": int(hnp.get("nat_level") or 0),
+        "helper_nat_label": str(hnp.get("nat_label") or helper_sess.nat_type or "unknown"),
+        "helper_ipv6": bool(helper_sess.has_ipv6),
+        "helper_ota_rev": int(helper_sess.ota_rev or 0),
+        "last_punch": last_p,
+    }
+
+
+def _parse_sdp_v4_target_and_pwd(sdp_text: str, prefer_lan_ip: str = "") -> tuple[str, int, str]:
+    """Extract moonlight-web's local IPv4 UDP target `(ip, port)` and `ice-pwd` from an SDP."""
+    pwd = ""
+    v4_cands: list[tuple[str, int, str]] = []
+    cand_re = re.compile(
+        r"^a=candidate:\S+\s+1\s+udp\s+\d+\s+(\d+\.\d+\.\d+\.\d+)\s+(\d+)\s+typ\s+(\S+)",
+        re.IGNORECASE,
+    )
+    for raw in (sdp_text or "").splitlines():
+        ln = raw.strip()
+        if not pwd and ln.startswith("a=ice-pwd:"):
+            pwd = ln.split(":", 1)[1].strip()
+        m = cand_re.match(ln)
+        if m:
+            v4_cands.append((m.group(1), int(m.group(2)), m.group(3).lower()))
+    def _is_virtual_tun_v4(ip_str: str) -> bool:
+        return ip_str.startswith(("198.18.", "198.19.", "100.64.", "100.65.", "100.66.", "100.67.", "100.68.", "100.69.", "100.7", "100.8", "100.9", "100.10", "100.11", "100.12"))
+
+    if prefer_lan_ip and not _is_virtual_tun_v4(prefer_lan_ip):
+        for ip_s, p, t in v4_cands:
+            if t == "host" and ip_s == prefer_lan_ip:
+                return ip_s, p, pwd
+    for ip_s, p, t in v4_cands:
+        if t == "host" and not ip_s.startswith("127.") and not _is_virtual_tun_v4(ip_s):
+            return ip_s, p, pwd
+    for ip_s, p, t in v4_cands:
+        if t == "host" and not ip_s.startswith("127."):
+            return ip_s, p, pwd
+    if v4_cands:
+        return v4_cands[0][0], v4_cands[0][1], pwd
+    return "", 0, pwd
+
+
+def _inject_helper_candidate_into_sdp(sdp_text: str, helper_lan_ip: str, helper_lan_port: int) -> str:
+    """Inject Helper Node B's LAN IPv4 `typ host` candidate into Answer SDP with top ICE priority."""
+    if not sdp_text or not helper_lan_ip or not helper_lan_port:
+        return sdp_text
+    cand_line = f"a=candidate:lnxhlp0 1 udp 2130706431 {helper_lan_ip} {int(helper_lan_port)} typ host generation 0"
+    if cand_line in sdp_text:
+        return sdp_text
+    sep = "\r\n" if "\r\n" in sdp_text else "\n"
+    lines = sdp_text.split(sep)
+    idx = -1
+    for i, ln in enumerate(lines):
+        if ln.strip().lower().startswith("a=end-of-candidates"):
+            idx = i
+            break
+    if idx < 0:
+        for i, ln in enumerate(lines):
+            if ln.strip().lower().startswith("a=candidate:"):
+                idx = i + 1
+    if idx < 0:
+        idx = len(lines) - 1 if (lines and lines[-1] == "") else len(lines)
+    return sep.join(lines[:idx] + [cand_line] + lines[idx:])
+
+
+async def _rpc_punch(
+    sess: TunnelSession,
+    msg: dict[str, Any],
+    timeout: float,
+) -> dict[str, Any] | None:
+    if sess.closed:
+        return None
+    rid = uuid.uuid4().hex[:12]
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[dict[str, Any] | None] = loop.create_future()
+    sess.punch_futures[rid] = fut
+    try:
+        await sess.send_json({**msg, "req_id": rid})
+        return await asyncio.wait_for(fut, timeout=timeout)
+    except Exception:
+        return None
+    finally:
+        sess.punch_futures.pop(rid, None)
+
+
+async def _close_helper_punch_pair(
+    app: web.Application,
+    punch_id: str,
+    host_nid: str,
+    helper_nid: str,
+) -> None:
+    tunnels: dict[str, TunnelSession] = app.get("tunnels", {})
+    for nid in (host_nid, helper_nid):
+        s = tunnels.get(nid)
+        if s and not s.closed:
+            try:
+                await s.send_json({"type": "p2p_punch_close", "punch_id": punch_id})
+            except Exception:
+                pass
+
+
+async def _orchestrate_helper_punch(
+    app: web.Application,
+    host_session: TunnelSession,
+    helper_session: TunnelSession,
+    timeout_secs: float = 2.6,
+    max_birthday_sockets: int = 256,
+) -> dict[str, Any]:
+    """Coordinate synchronized native-to-native aggressive UDP punching between Host A and Helper B."""
+    punch_id = uuid.uuid4().hex[:12]
+    secret_hex = secrets.token_hex(16)
+    try:
+        prep_host_coro = _rpc_punch(
+            host_session,
+            {
+                "type": "p2p_punch_prepare",
+                "punch_id": punch_id,
+                "role": "host",
+                "secret": secret_hex,
+                "max_birthday_sockets": max_birthday_sockets,
+            },
+            timeout=2.2,
+        )
+        prep_helper_coro = _rpc_punch(
+            helper_session,
+            {
+                "type": "p2p_punch_prepare",
+                "punch_id": punch_id,
+                "role": "helper",
+                "secret": secret_hex,
+                "max_birthday_sockets": max_birthday_sockets,
+            },
+            timeout=2.2,
+        )
+        r_host, r_helper = await asyncio.gather(prep_host_coro, prep_helper_coro)
+        if not (r_host and r_host.get("ok") and r_helper and r_helper.get("ok")):
+            await _close_helper_punch_pair(app, punch_id, host_session.node_id, helper_session.node_id)
+            return {
+                "ok": False,
+                "punch_id": punch_id,
+                "error": "prepare_failed",
+                "helper_node_id": helper_session.node_id,
+                "helper_display_name": helper_session.display_name or helper_session.node_id,
+            }
+
+        # Enrich peer endpoint info with NAT 0-7 level, port-stride & allocation behavior for asymmetric Stage 2/3 punching
+        host_np = host_session.net_profile or {}
+        helper_np = helper_session.net_profile or {}
+        host_nat_type = str(host_session.nat_type or host_np.get("nat_type") or "unknown")
+        host_nat_level = int(host_np.get("nat_level") or 0)
+        helper_nat_type = str(helper_session.nat_type or helper_np.get("nat_type") or "unknown")
+        helper_nat_level = int(helper_np.get("nat_level") or 0)
+        peer_for_host = {
+            **r_helper,
+            "port_stride": int(helper_np.get("port_stride") or 0),
+            "port_allocation": str(helper_np.get("port_allocation") or "unknown"),
+            "self_nat_type": host_nat_type,
+            "self_nat_level": host_nat_level,
+            "peer_nat_type": helper_nat_type,
+            "peer_nat_level": helper_nat_level,
+        }
+        peer_for_helper = {
+            **r_host,
+            "port_stride": int(host_np.get("port_stride") or 0),
+            "port_allocation": str(host_np.get("port_allocation") or "unknown"),
+            "self_nat_type": helper_nat_type,
+            "self_nat_level": helper_nat_level,
+            "peer_nat_type": host_nat_type,
+            "peer_nat_level": host_nat_level,
+        }
+
+        go_host_coro = _rpc_punch(
+            host_session,
+            {"type": "p2p_punch_go", "punch_id": punch_id, "peer": peer_for_host, "timeout_secs": timeout_secs},
+            timeout=timeout_secs + 1.0,
+        )
+        go_helper_coro = _rpc_punch(
+            helper_session,
+            {"type": "p2p_punch_go", "punch_id": punch_id, "peer": peer_for_helper, "timeout_secs": timeout_secs},
+            timeout=timeout_secs + 1.0,
+        )
+        res_host, res_helper = await asyncio.gather(go_host_coro, go_helper_coro)
+        ok_both = bool(res_host and res_host.get("ok") and res_helper and res_helper.get("ok"))
+        winner = res_helper if (res_helper and res_helper.get("ok")) else (res_host or {})
+        summary = {
+            "ok": ok_both,
+            "punch_id": punch_id,
+            "method": str(winner.get("method") or "failed"),
+            "elapsed_ms": int(winner.get("elapsed_ms") or 0),
+            "rtt_ms": int(winner.get("rtt_ms") or 0),
+            "sockets_opened": max(
+                int((res_host or {}).get("sockets_opened") or 0),
+                int((res_helper or {}).get("sockets_opened") or 0),
+            ),
+            "probes_sent": int((res_host or {}).get("probes_sent") or 0) + int((res_helper or {}).get("probes_sent") or 0),
+            "helper_node_id": helper_session.node_id,
+            "helper_display_name": helper_session.display_name or helper_session.node_id,
+            "helper_lan_ip": str(r_helper.get("helper_lan_ip") or helper_session.lan_ip or ""),
+            "helper_lan_port": int(r_helper.get("helper_lan_port") or 0),
+            "host_nat_label": str(host_np.get("nat_label") or host_session.nat_type or "unknown"),
+            "helper_nat_label": str(helper_np.get("nat_label") or helper_session.nat_type or "unknown"),
+            "ts": int(time.time()),
+        }
+        app.setdefault("helper_punch_last", {})[host_session.node_id] = summary
+        if not ok_both:
+            await _close_helper_punch_pair(app, punch_id, host_session.node_id, helper_session.node_id)
+        return summary
+    except asyncio.CancelledError:
+        asyncio.create_task(_close_helper_punch_pair(app, punch_id, host_session.node_id, helper_session.node_id))
+        raise
+
+
+async def handle_node_net_diag_get(request: web.Request) -> web.Response:
+    """Return full NAT 0-7 host profile, port mapping status, and LAN Helper P2P status."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    local_helper_nid = str(request.headers.get("X-LP-Local-Helper") or request.query.get("local_helper") or "").strip()
+    helper_sess = _find_lan_helper_session(request.app, session, client_ip(request), preferred_helper_nid=local_helper_nid)
+    rt_rec = (request.app.get("relay_traffic") or {}).get((session.owner, nid)) or {}
+    eff_tr = str(rt_rec.get("transport") or "pending")
+    return web.json_response(
+        {
+            "ok": True,
+            "node_id": nid,
+            "display_name": session.display_name or nid,
+            "host_netcheck": {
+                "host_nat": session.nat_type or "unknown",
+                "host_ipv6": bool(session.has_ipv6),
+                **(session.net_profile or {}),
+            },
+            "lan_helper": _build_lan_helper_info(request.app, session, helper_sess),
+            "latest_net_diag": request.app["net_diag"].get(nid),
+            "server_relay": {
+                "server_wss_bytes": int(rt_rec.get("server_wss_bytes") or 0),
+                "reported_turn_bytes": int(rt_rec.get("reported_turn_bytes") or 0),
+                "reported_wss_bytes": int(rt_rec.get("reported_wss_bytes") or 0),
+                "reported_local_helper_bytes": int(rt_rec.get("reported_local_helper_bytes") or 0),
+                "reported_p2p_direct_bytes": int(rt_rec.get("reported_p2p_direct_bytes") or 0),
+                "quota_counted": eff_tr in ("relay", "ws"),
+                "transport": eff_tr,
+            },
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def handle_node_helper_punch_test_post(request: web.Request) -> web.Response:
+    """On-demand live Aggressive P2P Punch self-test between target Host A and LAN Helper Node B."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    local_helper_nid = str(request.headers.get("X-LP-Local-Helper") or request.query.get("local_helper") or "").strip()
+    helper_sess = _find_lan_helper_session(request.app, session, client_ip(request), preferred_helper_nid=local_helper_nid)
+    if helper_sess is None:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "no_lan_helper",
+                "message": "当前浏览器所在局域网内未检测到同账号的其他在线客户端节点",
+            }
+        )
+    res = await _orchestrate_helper_punch(request.app, session, helper_sess, timeout_secs=3.0)
+    # Close test sockets cleanly immediately after verifying connectivity
+    if res.get("punch_id"):
+        await _close_helper_punch_pair(request.app, str(res["punch_id"]), session.node_id, helper_sess.node_id)
+    return web.json_response(res, headers={"Cache-Control": "no-store"})
+
+
+async def handle_node_p2p_probe_post(request: web.Request) -> web.Response:
+    """ZeroTier-style post-relay background P2P reachability probe relay (DataChannel-only ICE-Lite)."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
+    offer_sdp = str((body or {}).get("offer_sdp") or "")
+    if not offer_sdp or "v=0" not in offer_sdp or len(offer_sdp) > 32768:
+        return web.json_response({"ok": False, "error": "invalid_offer_sdp"}, status=400)
+
+    rid = uuid.uuid4().hex[:12]
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[dict[str, Any] | None] = loop.create_future()
+    session.p2p_probe_futures[rid] = fut
+    try:
+        await session.send_json({"type": "p2p_probe", "req_id": rid, "offer_sdp": offer_sdp})
+        resp = await asyncio.wait_for(fut, timeout=4.5)
+    except asyncio.TimeoutError:
+        return web.json_response({"ok": False, "error": "probe_timeout"}, status=504)
+    except Exception as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=502)
+    finally:
+        session.p2p_probe_futures.pop(rid, None)
+
+    if not resp or not resp.get("ok"):
+        return web.json_response(
+            {"ok": False, "error": str((resp or {}).get("error") or "probe_failed")},
+            status=502,
+        )
+    return web.json_response(
+        {
+            "ok": True,
+            "probe_id": str(resp.get("probe_id") or ""),
+            "answer_sdp": str(resp.get("answer_sdp") or ""),
+            "has_ipv6": bool(resp.get("has_ipv6", False)),
+            "has_mapped_ipv4": bool(resp.get("has_mapped_ipv4", False)),
+            "has_stun_ipv4": bool(resp.get("has_stun_ipv4", False)),
+            "net_epoch": int(session.net_epoch),
+        }
+    )
+
+
+async def handle_node_ice_diag_post(request: web.Request) -> web.Response:
+    """Record or update a WebRTC ICE session diagnostic sample with 3-KPI duration tracking."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "invalid_payload"}, status=400)
+
+    def _safe_int(val: Any, lo: int = 0, hi: int = 120000) -> int | None:
+        if val is None:
+            return None
+        try:
+            n = int(round(float(val)))
+            return max(lo, min(hi, n))
+        except Exception:
+            return None
+
+    def _safe_secs(val: Any) -> float:
+        if val is None:
+            return 0.0
+        try:
+            return max(0.0, min(86400.0, round(float(val), 1)))
+        except Exception:
+            return 0.0
+
+    session_id = str(body.get("session_id") or "").strip()[:48]
+    route_val = str(body.get("selected_route") or body.get("route") or "unknown")[:32]
+    initial_route = str(body.get("initial_route") or route_val)[:32]
+    final_route = str(body.get("final_route") or route_val)[:32]
+
+    diag_map: dict[str, collections.deque[dict[str, Any]]] = request.app["ice_diag"]
+    dq = diag_map.setdefault(nid, collections.deque(maxlen=50))
+
+    existing = None
+    if session_id:
+        for item in reversed(dq):
+            if item.get("session_id") == session_id:
+                existing = item
+                break
+
+    if existing is not None:
+        existing["ts"] = int(time.time())
+        if final_route and final_route != "unknown":
+            existing["final_route"] = final_route
+            existing["route"] = final_route
+        if "p2p_secs" in body:
+            existing["p2p_secs"] = max(float(existing.get("p2p_secs") or 0.0), _safe_secs(body.get("p2p_secs")))
+        if "turn_secs" in body:
+            existing["turn_secs"] = max(float(existing.get("turn_secs") or 0.0), _safe_secs(body.get("turn_secs")))
+        if "wss_secs" in body:
+            existing["wss_secs"] = max(float(existing.get("wss_secs") or 0.0), _safe_secs(body.get("wss_secs")))
+        if "upgrade_probes" in body:
+            existing["upgrade_probes"] = max(int(existing.get("upgrade_probes") or 0), _safe_int(body.get("upgrade_probes"), 0, 1000) or 0)
+        if "upgrade_probe_hits" in body:
+            existing["upgrade_probe_hits"] = max(int(existing.get("upgrade_probe_hits") or 0), _safe_int(body.get("upgrade_probe_hits"), 0, 1000) or 0)
+        if body.get("upgraded_to_p2p"):
+            existing["upgraded_to_p2p"] = True
+        if body.get("rtt_ms") is not None:
+            existing["rtt_ms"] = _safe_int(body.get("rtt_ms"), 0, 10000)
+        if body.get("first_frame_ms") is not None and existing.get("first_frame_ms") is None:
+            existing["first_frame_ms"] = _safe_int(body.get("first_frame_ms"))
+        return web.json_response({"ok": True, "count": len(dq), "updated": True})
+
+    sample = {
+        "session_id": session_id or uuid.uuid4().hex[:12],
+        "ts": int(time.time()),
+        "route": final_route,
+        "initial_route": initial_route,
+        "final_route": final_route,
+        "local_candidate": str(body.get("local_candidate") or "")[:24],
+        "remote_candidate": str(body.get("remote_candidate") or "")[:24],
+        "protocol": str(body.get("protocol") or "")[:16],
+        "relay_protocol": str(body.get("relay_protocol") or "")[:16],
+        "p2p_strategy": str(body.get("p2p_strategy") or "standard")[:24],
+        "fallback_triggered": bool(body.get("fallback_triggered", False)),
+        "upgraded_to_p2p": bool(body.get("upgraded_to_p2p", False)),
+        "upgrade_probes": _safe_int(body.get("upgrade_probes"), 0, 1000) or 0,
+        "upgrade_probe_hits": _safe_int(body.get("upgrade_probe_hits"), 0, 1000) or 0,
+        "p2p_secs": _safe_secs(body.get("p2p_secs")),
+        "turn_secs": _safe_secs(body.get("turn_secs")),
+        "wss_secs": _safe_secs(body.get("wss_secs")),
+        "offer_ms": _safe_int(body.get("offer_time_ms")),
+        "answer_ms": _safe_int(body.get("answer_time_ms")),
+        "first_srflx_ms": _safe_int(body.get("first_srflx_ms")),
+        "first_relay_ms": _safe_int(body.get("first_relay_ms")),
+        "first_patch_ms": _safe_int(body.get("first_patch_ms")),
+        "ice_connected_ms": _safe_int(body.get("ice_connected_ms")),
+        "first_frame_ms": _safe_int(body.get("first_frame_ms")),
+        "rtt_ms": _safe_int(body.get("rtt_ms"), 0, 10000),
+        "candidates_gathered": _safe_int(body.get("candidates_gathered"), 0, 500),
+        "candidates_sent": _safe_int(body.get("candidates_sent"), 0, 500),
+        "host_nat": session.nat_type or "unknown",
+        "host_ipv6": bool(session.has_ipv6),
+    }
+    dq.append(sample)
+    return web.json_response({"ok": True, "count": len(dq), "updated": False})
+
+
+async def handle_node_ice_diag_get(request: web.Request) -> web.Response:
+    """Return 3-KPI aggregated ICE route, duration ratio, upgrade & timing statistics for a node."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    diag_map: dict[str, collections.deque[dict[str, Any]]] = request.app["ice_diag"]
+    samples = list(diag_map.get(nid) or [])
+    total = len(samples)
+    first_p2p_cnt = sum(1 for s in samples if str(s.get("initial_route", s.get("route", ""))).startswith("p2p"))
+    final_p2p_cnt = sum(1 for s in samples if str(s.get("final_route", s.get("route", ""))).startswith("p2p"))
+    turn_cnt = sum(
+        1 for s in samples
+        if str(s.get("final_route", s.get("route", ""))).startswith("turn") or s.get("final_route") == "relay"
+    )
+    wss_cnt = sum(1 for s in samples if s.get("final_route", s.get("route", "")) in ("wss", "ws"))
+    tot_p2p_s = round(sum(float(s.get("p2p_secs") or 0.0) for s in samples), 1)
+    tot_turn_s = round(sum(float(s.get("turn_secs") or 0.0) for s in samples), 1)
+    tot_wss_s = round(sum(float(s.get("wss_secs") or 0.0) for s in samples), 1)
+    tot_dur_s = tot_p2p_s + tot_turn_s + tot_wss_s
+    p2p_dur_ratio = round(tot_p2p_s / tot_dur_s, 4) if tot_dur_s > 0 else (round(final_p2p_cnt / total, 4) if total else 0.0)
+
+    def _avg(key: str) -> int | None:
+        vals = [s[key] for s in samples if isinstance(s.get(key), (int, float))]
+        return int(round(sum(vals) / len(vals))) if vals else None
+
+    return web.json_response(
+        {
+            "ok": True,
+            "node_id": nid,
+            "total": total,
+            "p2p_count": final_p2p_cnt,
+            "p2p_rate": round(final_p2p_cnt / total, 3) if total else 0.0,
+            "first_p2p_count": first_p2p_cnt,
+            "first_p2p_rate": round(first_p2p_cnt / total, 3) if total else 0.0,
+            "final_p2p_count": final_p2p_cnt,
+            "final_p2p_rate": round(final_p2p_cnt / total, 3) if total else 0.0,
+            "p2p_duration_ratio": p2p_dur_ratio,
+            "total_p2p_secs": tot_p2p_s,
+            "total_turn_secs": tot_turn_s,
+            "total_wss_secs": tot_wss_s,
+            "upgrade_probes_total": sum(int(s.get("upgrade_probes") or 0) for s in samples),
+            "upgrade_probes_succeeded": sum(int(s.get("upgrade_probe_hits") or 0) for s in samples),
+            "upgrades_completed": sum(1 for s in samples if s.get("upgraded_to_p2p")),
+            "turn_count": turn_cnt,
+            "wss_count": wss_cnt,
+            "avg_answer_ms": _avg("answer_ms"),
+            "avg_ice_connected_ms": _avg("ice_connected_ms"),
+            "avg_first_frame_ms": _avg("first_frame_ms"),
+            "avg_rtt_ms": _avg("rtt_ms"),
+            "net_epoch": int(session.net_epoch),
+            "host_net_profile": {
+                "host_nat": session.nat_type or "unknown",
+                "host_ipv6": bool(session.has_ipv6),
+                **(session.net_profile or {}),
+            },
+            "lan_helper": _build_lan_helper_info(
+                request.app,
+                session,
+                _find_lan_helper_session(request.app, session, client_ip(request)),
+            ),
+            "latest_net_diag": request.app["net_diag"].get(nid),
+            "recent": samples[-15:],
+        }
+    )
+
+
+# Pre-generated 64KB incompressible chunk for zero-CPU HTTPS throughput / Bufferbloat diagnostics
+_NET_DIAG_CHUNK_64K = os.urandom(65536)
+
+
+async def handle_node_net_diag_ping(request: web.Request) -> web.Response:
+    """Owner-authenticated ultra-lightweight ping for idle vs under-load RTT (Bufferbloat) measurement."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    return web.json_response(
+        {"ok": True, "ts_ms": int(time.time() * 1000)},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def handle_node_net_diag_download(request: web.Request) -> web.StreamResponse:
+    """Owner-authenticated incompressible HTTPS/TCP throughput probe (64KB..6MB) for TCP vs WebRTC UDP comparison."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    try:
+        total_bytes = int(request.query.get("bytes", str(2 * 1024 * 1024)))
+    except Exception:
+        total_bytes = 2 * 1024 * 1024
+    total_bytes = max(65536, min(6 * 1024 * 1024, total_bytes))
+
+    resp = web.StreamResponse(
+        status=200,
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(total_bytes),
+            "Cache-Control": "no-store, no-transform",
+            "Content-Encoding": "identity",
+            "X-Accel-Buffering": "no",
+        },
+    )
+    await resp.prepare(request)
+    rem = total_bytes
+    chunk = _NET_DIAG_CHUNK_64K
+    while rem > 0:
+        n = min(rem, len(chunk))
+        await resp.write(chunk if n == len(chunk) else chunk[:n])
+        rem -= n
+    await resp.write_eof()
+    return resp
+
+
+async def handle_node_net_diag_report_post(request: web.Request) -> web.Response:
+    """Store latest browser-side Network Quality Diagnosis (HTTPS vs UDP, Bufferbloat, stepped bitrate)."""
+    nid = request.match_info["node_id"]
+    session, err_resp = await _resolve_owned_session(request, nid)
+    if err_resp or not session:
+        if err_resp and err_resp.status == 302:
+            return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+        return web.json_response({"ok": False, "error": "node_offline"}, status=503)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "invalid_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response({"ok": False, "error": "invalid_payload"}, status=400)
+
+    def _f(v: Any, lo: float = 0.0, hi: float = 100000.0) -> float | None:
+        if v is None:
+            return None
+        try:
+            return max(lo, min(hi, round(float(v), 2)))
+        except Exception:
+            return None
+
+    steps_in = body.get("stepped_results")
+    safe_steps: list[dict[str, Any]] = []
+    if isinstance(steps_in, list):
+        for item in steps_in[:10]:
+            if isinstance(item, dict):
+                safe_steps.append(
+                    {
+                        "target_mbps": _f(item.get("target_mbps"), 0.2, 500.0),
+                        "actual_mbps": _f(item.get("actual_mbps"), 0.0, 500.0),
+                        "loss_pct": _f(item.get("loss_pct"), 0.0, 100.0),
+                        "rtt_ms": _f(item.get("rtt_ms"), 0.0, 10000.0),
+                    }
+                )
+
+    report = {
+        "ts": int(time.time()),
+        "https_mbps": _f(body.get("https_mbps"), 0.0, 10000.0),
+        "udp_mbps": _f(body.get("udp_mbps"), 0.0, 10000.0),
+        "idle_rtt_ms": _f(body.get("idle_rtt_ms"), 0.0, 10000.0),
+        "loaded_rtt_ms": _f(body.get("loaded_rtt_ms"), 0.0, 10000.0),
+        "bufferbloat_ms": _f(body.get("bufferbloat_ms"), -1000.0, 10000.0),
+        "bottleneck": str(body.get("bottleneck") or "unknown")[:40],
+        "recommended_kbps": _f(body.get("recommended_kbps"), 500.0, 500000.0),
+        "stepped_results": safe_steps,
+    }
+    request.app["net_diag"][nid] = report
+    return web.json_response({"ok": True, "report": report})
 
 
 async def handle_node_game_mode_post(request: web.Request) -> web.Response:
@@ -2112,6 +3409,65 @@ _SUNSHINE_RC_MODES = {"vbr", "cbr"}
 _SUNSHINE_MIC_BACKENDS = {"auto", "vb_cable", "usbip_experimental", "disabled"}
 _SUNSHINE_GAMEPAD_MODES = {"auto", "x360", "ds4", "ds5", "xone", "switch"}
 
+# Unified frontend/backend bitrate bounds (Kbps):
+# - Safe Mode (WSS): 1,000 ~ 12,000 Kbps
+# - FPS Mode Relay (WebRTC / TURN): 1,000 ~ 25,000 Kbps
+# - FPS Mode P2P Direct / Helper: 1,000 ~ 40,000 Kbps (max 90 FPS)
+BITRATE_MIN_KBPS = 1000
+SAFE_MODE_MAX_BITRATE_KBPS = 12000
+FPS_MODE_MAX_BITRATE_KBPS = 25000
+P2P_FALLBACK_MAX_BITRATE_KBPS = 40000
+
+
+def _build_bitrate_limits(sunshine_max_kbps: int) -> dict[str, int]:
+    sun_max = max(0, int(sunshine_max_kbps or 0))
+    return {
+        "min_kbps": BITRATE_MIN_KBPS,
+        "safe_max_kbps": SAFE_MODE_MAX_BITRATE_KBPS,
+        "fps_max_kbps": FPS_MODE_MAX_BITRATE_KBPS,
+        "p2p_fallback_max_kbps": P2P_FALLBACK_MAX_BITRATE_KBPS,
+        "sunshine_max_kbps": sun_max,
+        "p2p_effective_max_kbps": P2P_FALLBACK_MAX_BITRATE_KBPS,
+    }
+
+
+def _clamp_webrtc_offer_bitrate(sdp_bytes: bytes, min_kbps: int, max_kbps: int) -> bytes:
+    """Clamp `a=x-moonlight-bitrate:<kbps>` in an incoming WHEP Offer SDP to `[min_kbps, max_kbps]`."""
+    if not sdp_bytes or b"x-moonlight-bitrate:" not in sdp_bytes:
+        return sdp_bytes
+    try:
+        txt = sdp_bytes.decode("utf-8", errors="ignore")
+    except Exception:
+        return sdp_bytes
+
+    def _repl(m: re.Match[str]) -> str:
+        try:
+            cur = int(m.group(1))
+        except Exception:
+            return m.group(0)
+        clamped = max(min_kbps, min(max_kbps, cur))
+        return f"a=x-moonlight-bitrate:{clamped}"
+
+    new_txt = re.sub(r"a=x-moonlight-bitrate:(\d+)", _repl, txt)
+    return new_txt.encode("utf-8") if new_txt != txt else sdp_bytes
+
+
+def _active_node_transport_kind(app: web.Application, owner: str, node_id: str) -> str:
+    """Return the active stream slot's transport_kind (`ws` / `relay` / `p2p` / `unknown`) for `node_id`."""
+    owner_map = (app.get("active_streams") or {}).get(owner) or {}
+    now = time.monotonic()
+    for slot in owner_map.values():
+        if slot.get("node_id") != node_id:
+            continue
+        exp = slot.get("expires")
+        if exp is not None and exp <= now:
+            continue
+        tr = str(slot.get("transport_kind") or "").lower()
+        if tr:
+            return tr
+        return "ws" if slot.get("kind") == "ws" else "unknown"
+    return "unknown"
+
 
 async def handle_node_sunshine_coupled_get(request: web.Request) -> web.Response:
     """Aggregate coupled Foundation Sunshine settings + live hardware/audio/mic/VDD/session status."""
@@ -2183,6 +3539,9 @@ async def handle_node_sunshine_coupled_get(request: web.Request) -> web.Response
         if isinstance(adapters, list) and adapters and isinstance(adapters[0], dict):
             gpu_name = str(adapters[0].get("name") or "")
 
+    sun_max_kbps = _parse_sunshine_int(cfg.get("max_bitrate"), 0)
+    setattr(session, "sunshine_max_bitrate", sun_max_kbps)
+
     return web.json_response(
         {
             "ok": True,
@@ -2193,8 +3552,9 @@ async def handle_node_sunshine_coupled_get(request: web.Request) -> web.Response
             "active_encoder": str(cfg.get("active_encoder") or cfg.get("encoder") or ""),
             "active_hevc_mode": _parse_sunshine_int(cfg.get("active_hevc_mode"), 0),
             "active_av1_mode": _parse_sunshine_int(cfg.get("active_av1_mode"), 0),
+            "bitrate_limits": _build_bitrate_limits(sun_max_kbps),
             "config": {
-                "max_bitrate": _parse_sunshine_int(cfg.get("max_bitrate"), 0),
+                "max_bitrate": sun_max_kbps,
                 "hevc_mode": _parse_sunshine_int(cfg.get("hevc_mode"), 0),
                 "av1_mode": _parse_sunshine_int(cfg.get("av1_mode"), 0),
                 "hdr_prep": str(cfg.get("hdr_prep") or "automatic"),
@@ -2476,6 +3836,22 @@ async def handle_node_bitrate_post(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": "bitrate_out_of_range"}, status=400)
     wanted_client = str(req_data.get("clientname") or "").strip()
 
+    # Synchronize runtime bitrate cap with active transport:
+    # - AFK drops (<1000 Kbps) are always allowed
+    # - Safe Mode (ws): <= 12,000 Kbps
+    # - FPS Mode relay (turn/unknown): <= 25,000 Kbps
+    # - Direct P2P (p2p): ignores relay limits and allows up to Sunshine's own max_bitrate ceiling!
+    tr_kind = _active_node_transport_kind(request.app, session.owner, session.node_id)
+    sun_cap = int(getattr(session, "sunshine_max_bitrate", 0) or 0)
+    if tr_kind == "ws":
+        eff_limit = SAFE_MODE_MAX_BITRATE_KBPS
+    elif tr_kind == "p2p":
+        eff_limit = P2P_FALLBACK_MAX_BITRATE_KBPS
+    else:
+        eff_limit = FPS_MODE_MAX_BITRATE_KBPS
+    if kbps >= BITRATE_MIN_KBPS and kbps > eff_limit:
+        kbps = eff_limit
+
     try:
         status, sessions = await _fetch_sunshine_sessions(session)
     except asyncio.TimeoutError:
@@ -2529,6 +3905,8 @@ async def handle_node_bitrate_post(request: web.Request) -> web.Response:
             "bitrate_kbps": kbps,
             "applied": applied,
             "previous_bitrate_kbps": prev_kbps,
+            "transport_kind": tr_kind,
+            "effective_limit_kbps": eff_limit,
         }
     )
 
@@ -2559,6 +3937,48 @@ async def handle_sunshine_root_proxy(request: web.Request) -> web.StreamResponse
     return await _proxy_http_over_tunnel(request, session, target="sunshine", forward_path=request.raw_path)
 
 
+_OVERLAY_GZ_CACHE: dict[tuple[int, str], tuple[bytes, bytes | None, str]] = {}
+_HASHED_STATIC_ASSET_RE = re.compile(r"/[0-9a-f]{16,32}\.(?:svg|png|woff2?|ico)$", re.IGNORECASE)
+_OVERLAY_DIRECT_FNAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}\.js$")
+
+
+def _classify_static_web_asset(path: str) -> tuple[bool, bool, bool]:
+    """Return (is_cacheable_static, is_canvas_js, is_hashed_immutable)."""
+    is_canvas = path.endswith("/stream.js") or path.endswith("/478.js")
+    is_hashed = bool(_HASHED_STATIC_ASSET_RE.search(path))
+    is_static = is_canvas or is_hashed or path.endswith(
+        ("/index.js", "/common.js", "/admin.js", "/moonlight.svg", "/manifest.json")
+    )
+    return is_static, is_canvas, is_hashed
+
+
+def _build_cached_static_response(
+    request: web.Request,
+    raw_body: bytes,
+    gz_body: bytes | None,
+    etag: str,
+    content_type: str,
+    cache_control: str,
+) -> web.Response:
+    req_inm = request.headers.get("If-None-Match", "")
+    if etag and (etag in req_inm or req_inm.strip() == "*"):
+        return web.Response(
+            status=304,
+            headers={"ETag": etag, "Cache-Control": cache_control, "Vary": "Accept-Encoding"},
+        )
+    wants_gz = gz_body is not None and ("gzip" in request.headers.get("Accept-Encoding", "").lower())
+    out_body = b"" if request.method == "HEAD" else (gz_body if wants_gz else raw_body)
+    hdrs = {
+        "Content-Type": content_type,
+        "ETag": etag,
+        "Cache-Control": cache_control,
+        "Vary": "Accept-Encoding",
+    }
+    if wants_gz:
+        hdrs["Content-Encoding"] = "gzip"
+    return web.Response(status=200, body=out_body, headers=hdrs)
+
+
 async def _proxy_http_over_tunnel(
     request: web.Request,
     session: TunnelSession,
@@ -2566,40 +3986,73 @@ async def _proxy_http_over_tunnel(
     forward_path: str | None = None,
     set_sunshine_cookie: str | None = None,
 ) -> web.StreamResponse:
-    is_canvas_js_req = (
-        target == "web"
-        and request.method in ("GET", "HEAD")
-        and (request.path.endswith("/stream.js") or request.path.endswith("/478.js"))
-    )
     req_inm = request.headers.get("If-None-Match", "")
-    if is_canvas_js_req and request.path in session.js_asset_cache:
-        c_body, c_etag, c_ct = session.js_asset_cache[request.path]
-        if c_etag and (c_etag in req_inm or req_inm.strip() == "*"):
-            return web.Response(
-                status=304,
-                headers={"ETag": c_etag, "Cache-Control": "private, no-cache"},
-            )
-        return web.Response(
-            status=200,
-            body=b"" if request.method == "HEAD" else c_body,
-            headers={
-                "Content-Type": c_ct or "application/javascript; charset=utf-8",
-                "ETag": c_etag,
-                "Cache-Control": "private, no-cache",
-            },
+
+    # Fast path 1: serve `/lp-overlay/<file>.js` directly from Hub owner cache (0 WSS tunnel round-trips + gzip + immutable!)
+    if target == "web" and request.method in ("GET", "HEAD") and "/lp-overlay/" in request.path:
+        ov_fname = request.path.rsplit("/lp-overlay/", 1)[-1]
+        if _OVERLAY_DIRECT_FNAME_RE.match(ov_fname):
+            cached_ov = _load_owner_overlay_cache(request.app, session.owner)
+            c_rev = int(cached_ov.get("overlay_rev") or 0) if cached_ov else 0
+            c_files = (cached_ov.get("files") or {}) if cached_ov else {}
+            if c_rev > 0 and c_rev >= int(session.overlay_rev or 0) and isinstance(c_files.get(ov_fname), str):
+                ckey = (c_rev, ov_fname)
+                ent = _OVERLAY_GZ_CACHE.get(ckey)
+                if ent is None:
+                    raw_ov = c_files[ov_fname].encode("utf-8")
+                    gz_ov = gzip.compress(raw_ov, compresslevel=6) if len(raw_ov) >= 512 else None
+                    et_ov = f'"lpov-{c_rev}-{hashlib.sha256(raw_ov).hexdigest()[:12]}"'
+                    if len(_OVERLAY_GZ_CACHE) > 64:
+                        _OVERLAY_GZ_CACHE.clear()
+                    ent = (raw_ov, gz_ov, et_ov)
+                    _OVERLAY_GZ_CACHE[ckey] = ent
+                cc_ov = (
+                    "public, max-age=31536000, immutable"
+                    if request.query.get("v") == str(c_rev)
+                    else "private, no-cache"
+                )
+                return _build_cached_static_response(
+                    request, ent[0], ent[1], ent[2], "application/javascript; charset=utf-8", cc_ov
+                )
+
+    # Fast path 2: serve cached static moonlight-web assets (index.js, common.js, stream.js, 478.js, *.svg, *.png) from Hub RAM
+    is_static_req, is_canvas_js_req, is_hashed_static = (
+        _classify_static_web_asset(request.path)
+        if (target == "web" and request.method in ("GET", "HEAD"))
+        else (False, False, False)
+    )
+    if is_static_req and request.path in session.js_asset_cache:
+        c_raw, c_gz, c_etag, c_ct, c_cc = session.js_asset_cache[request.path]
+        return _build_cached_static_response(
+            request, c_raw, c_gz, c_etag, c_ct or "application/octet-stream", c_cc
         )
 
     # Preempt older streams on the same account when starting a new WebRTC stream
+    is_webrtc_delete = (
+        target == "web"
+        and request.method == "DELETE"
+        and "/host/stream/webrtc/" in request.path.lower()
+    )
+    if is_webrtc_delete:
+        loc_map = request.app.get("helper_punch_by_loc") or {}
+        for lk in list(loc_map.keys()):
+            if lk and (request.path.endswith(lk) or lk.endswith(request.path)):
+                pid, hnid, b_nid = loc_map.pop(lk)
+                asyncio.create_task(_close_helper_punch_pair(request.app, pid, hnid, b_nid))
+
     is_webrtc_start = (
         target == "web"
         and request.method == "POST"
         and request.path.rstrip("/").endswith("/host/stream/webrtc")
     )
     rtc_lease_key = ""
+    helper_sess: TunnelSession | None = None
+    helper_punch_task: asyncio.Task[dict[str, Any]] | None = None
     if is_webrtc_start:
         rtc_lease_key = f"rtc:{session.node_id}:{uuid.uuid4().hex[:8]}"
         req_claim_id = str(request.headers.get("X-LP-Stream-Claim") or "").strip()[:64]
         req_tab_id = str(request.headers.get("X-LP-Stream-Tab") or "").strip()[:64]
+        v_ip_now = client_ip(request)
         await _acquire_stream_slot(
             request.app,
             session.owner,
@@ -2609,8 +4062,14 @@ async def _proxy_http_over_tunnel(
             ttl_secs=30.0,
             claim_id=req_claim_id,
             tab_id=req_tab_id,
-            v_ip=client_ip(request),
+            v_ip=v_ip_now,
         )
+        local_helper_nid = str(request.headers.get("X-LP-Local-Helper") or "").strip()
+        helper_sess = _find_lan_helper_session(request.app, session, v_ip_now, preferred_helper_nid=local_helper_nid)
+        if helper_sess is not None:
+            helper_punch_task = asyncio.create_task(
+                _orchestrate_helper_punch(request.app, session, helper_sess, timeout_secs=2.6)
+            )
 
     sid = uuid.uuid4().hex[:12]
     q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
@@ -2621,13 +4080,13 @@ async def _proxy_http_over_tunnel(
         kl = k.lower()
         if kl in HOP_BY_HOP:
             continue
-        if is_canvas_js_req and kl in ("if-none-match", "if-modified-since"):
+        if is_static_req and kl in ("if-none-match", "if-modified-since"):
             # Ensure first-time fetch on this tunnel session gets full 200 payload for Hub cache
             continue
         if target == "web" and kl == "authorization" and v.lstrip().lower().startswith("basic "):
             # Strip stale browser HTTP Basic Auth headers so moonlight-web never throws AuthorizationNotBearer
             continue
-        if kl in ("x-lp-stream-claim", "x-lp-stream-tab"):
+        if kl in ("x-lp-stream-claim", "x-lp-stream-tab", "x-lp-local-helper"):
             continue
         if kl == "cookie":
             cleaned = _strip_hub_cookie(v)
@@ -2642,6 +4101,13 @@ async def _proxy_http_over_tunnel(
         fwd_headers.append(["X-LP-Self-Node", self_node_hdr])
 
     body = await request.read()
+    if is_webrtc_start and body:
+        stream_mode_hdr = str(request.headers.get("X-LP-Stream-Mode") or "").strip().lower()
+        sun_cap_w = int(getattr(session, "sunshine_max_bitrate", 0) or 0)
+        if stream_mode_hdr == "p2p":
+            body = _clamp_webrtc_offer_bitrate(body, BITRATE_MIN_KBPS, P2P_FALLBACK_MAX_BITRATE_KBPS)
+        else:
+            body = _clamp_webrtc_offer_bitrate(body, BITRATE_MIN_KBPS, FPS_MODE_MAX_BITRATE_KBPS)
     try:
         await session.send_json(
             {
@@ -2679,9 +4145,14 @@ async def _proxy_http_over_tunnel(
         is_canvas_js = (
             target == "web"
             and status_code == 200
-            and (request.path.endswith("/stream.js") or request.path.endswith("/478.js"))
+            and is_canvas_js_req
         )
-        if is_stream_html or is_index_html or is_canvas_js:
+        is_cacheable_static = (
+            target == "web"
+            and status_code == 200
+            and is_static_req
+        )
+        if is_stream_html or is_index_html or is_cacheable_static:
             chunks: list[bytes] = []
             stream_err = ""
             while True:
@@ -2713,21 +4184,27 @@ async def _proxy_http_over_tunnel(
                 except Exception:
                     pass
             patched_etag = ""
-            if not ce and is_canvas_js:
+            if not ce and is_cacheable_static:
                 try:
-                    asset_label = "stream.js" if request.path.endswith("/stream.js") else "478.js"
-                    raw_body, patched_etag = _get_or_patch_moonlight_js_bytes(raw_body, asset_name=asset_label)
-                    if is_canvas_js_req and len(session.js_asset_cache) < 8 and len(raw_body) <= 2_500_000:
-                        session.js_asset_cache[request.path] = (
-                            raw_body,
-                            patched_etag,
-                            ct or "application/javascript; charset=utf-8",
-                        )
-                    if patched_etag and (patched_etag in req_inm or req_inm.strip() == "*"):
-                        return web.Response(
-                            status=304,
-                            headers={"ETag": patched_etag, "Cache-Control": "private, no-cache"},
-                        )
+                    if is_canvas_js:
+                        asset_label = "stream.js" if request.path.endswith("/stream.js") else "478.js"
+                        raw_body, patched_etag = _get_or_patch_moonlight_js_bytes(raw_body, asset_name=asset_label)
+                    else:
+                        patched_etag = f'"lps-{hashlib.sha256(raw_body).hexdigest()[:14]}"'
+                    is_compressible = (
+                        len(raw_body) >= 512
+                        and not request.path.endswith((".png", ".woff2", ".ico"))
+                    )
+                    gz_body = gzip.compress(raw_body, compresslevel=6) if is_compressible else None
+                    cache_ctrl = "public, max-age=86400, immutable" if is_hashed_static else "private, no-cache"
+                    eff_ct = ct or (
+                        "application/javascript; charset=utf-8"
+                        if request.path.endswith(".js")
+                        else ("image/svg+xml" if request.path.endswith(".svg") else "application/octet-stream")
+                    )
+                    if len(session.js_asset_cache) < 40 and len(raw_body) <= 2_500_000:
+                        session.js_asset_cache[request.path] = (raw_body, gz_body, patched_etag, eff_ct, cache_ctrl)
+                    return _build_cached_static_response(request, raw_body, gz_body, patched_etag, eff_ct, cache_ctrl)
                 except Exception:
                     pass
             elif not ce and (is_stream_html or "text/html" in ct or not ct):
@@ -2804,6 +4281,86 @@ async def _proxy_http_over_tunnel(
                 out_resp.headers["Cache-Control"] = "no-cache"
             return out_resp
 
+        is_webrtc_options = (
+            target == "web"
+            and request.method == "OPTIONS"
+            and request.path.rstrip("/").endswith("/host/stream/webrtc")
+            and 200 <= status_code < 300
+        )
+        if is_webrtc_options:
+            resp_headers = _enrich_webrtc_link_headers(resp_headers, session.owner, session.node_id)
+
+        # If a LAN Helper Node B aggressive P2P punch ran in parallel with this WebRTC POST,
+        # bind Host A <-> moonlight-web & Helper B <-> Browser and inject Helper's LAN `typ host` candidate!
+        if is_webrtc_start and helper_punch_task is not None and 200 <= status_code < 300:
+            ans_chunks: list[bytes] = []
+            while True:
+                ev, val = await q.get()
+                if ev == "chunk":
+                    ans_chunks.append(val)
+                elif ev in ("end", "err"):
+                    break
+            raw_sdp_bytes = b"".join(ans_chunks)
+            punch_res: dict[str, Any] | None = None
+            try:
+                punch_res = await asyncio.wait_for(helper_punch_task, timeout=4.2)
+            except Exception:
+                helper_punch_task.cancel()
+                punch_res = None
+            extra_hdr: tuple[str, str] | None = None
+            if punch_res and punch_res.get("ok") and helper_sess is not None:
+                sdp_txt = raw_sdp_bytes.decode("utf-8", errors="ignore")
+                tgt_ip, tgt_port, ans_pwd = _parse_sdp_v4_target_and_pwd(sdp_txt, session.lan_ip)
+                _o_ip, _o_p, off_pwd = _parse_sdp_v4_target_and_pwd(body.decode("utf-8", errors="ignore") if body else "")
+                h_lan_ip = str(punch_res.get("helper_lan_ip") or "")
+                h_lan_port = int(punch_res.get("helper_lan_port") or 0)
+                pid = str(punch_res.get("punch_id") or "")
+                if tgt_ip and tgt_port and h_lan_ip and h_lan_port and pid:
+                    try:
+                        await session.send_json(
+                            {
+                                "type": "p2p_punch_bind",
+                                "punch_id": pid,
+                                "target_ipv4": tgt_ip,
+                                "target_port": tgt_port,
+                                "answer_ice_pwd": ans_pwd,
+                                "offer_ice_pwd": off_pwd,
+                            }
+                        )
+                        await helper_sess.send_json(
+                            {
+                                "type": "p2p_punch_bind",
+                                "punch_id": pid,
+                                "answer_ice_pwd": ans_pwd,
+                                "offer_ice_pwd": off_pwd,
+                            }
+                        )
+                        new_sdp = _inject_helper_candidate_into_sdp(sdp_txt, h_lan_ip, h_lan_port)
+                        raw_sdp_bytes = new_sdp.encode("utf-8")
+                        loc_v = next((v for k, v in resp_headers if k.lower() == "location"), "")
+                        if loc_v:
+                            request.app.setdefault("helper_punch_by_loc", {})[loc_v] = (
+                                pid,
+                                session.node_id,
+                                helper_sess.node_id,
+                            )
+                        extra_hdr = (
+                            "X-LP-Helper-Punch",
+                            f"{punch_res.get('method')}:{punch_res.get('elapsed_ms')}ms:{helper_sess.node_id}:{h_lan_ip}:{h_lan_port}",
+                        )
+                    except Exception:
+                        pass
+            out_resp = web.Response(status=status_code, reason=payload.get("reason", ""), body=raw_sdp_bytes)
+            for k, v in resp_headers:
+                if k.lower() in HOP_BY_HOP or k.lower() == "content-length":
+                    continue
+                out_resp.headers.add(k, v)
+            if extra_hdr:
+                out_resp.headers[extra_hdr[0]] = extra_hdr[1]
+            return out_resp
+        elif helper_punch_task is not None:
+            helper_punch_task.cancel()
+
         resp = web.StreamResponse(status=status_code, reason=payload.get("reason", ""))
         for k, v in resp_headers:
             if k.lower() in HOP_BY_HOP:
@@ -2825,10 +4382,16 @@ async def _proxy_http_over_tunnel(
         while True:
             ev, val = await q.get()
             if ev == "chunk":
-                await resp.write(val)
+                try:
+                    await resp.write(val)
+                except (ConnectionResetError, RuntimeError):
+                    break
             elif ev in ("end", "err"):
                 break
-        await resp.write_eof()
+        try:
+            await resp.write_eof()
+        except (ConnectionResetError, RuntimeError):
+            pass
         return resp
     except asyncio.TimeoutError:
         if rtc_lease_key:
@@ -2853,16 +4416,31 @@ async def _proxy_ws_over_tunnel(
     forward_path: str | None = None,
 ) -> web.WebSocketResponse:
     # Preempt older streams on the same account when starting a new WebRTC stream
+    is_webrtc_delete = (
+        target == "web"
+        and request.method == "DELETE"
+        and "/host/stream/webrtc/" in request.path.lower()
+    )
+    if is_webrtc_delete:
+        loc_map = request.app.get("helper_punch_by_loc") or {}
+        for lk in list(loc_map.keys()):
+            if lk and (request.path.endswith(lk) or lk.endswith(request.path)):
+                pid, hnid, b_nid = loc_map.pop(lk)
+                asyncio.create_task(_close_helper_punch_pair(request.app, pid, hnid, b_nid))
+
     is_webrtc_start = (
         target == "web"
         and request.method == "POST"
         and request.path.rstrip("/").endswith("/host/stream/webrtc")
     )
     rtc_lease_key = ""
+    helper_sess: TunnelSession | None = None
+    helper_punch_task: asyncio.Task[dict[str, Any]] | None = None
     if is_webrtc_start:
         rtc_lease_key = f"rtc:{session.node_id}:{uuid.uuid4().hex[:8]}"
         req_claim_id = str(request.headers.get("X-LP-Stream-Claim") or "").strip()[:64]
         req_tab_id = str(request.headers.get("X-LP-Stream-Tab") or "").strip()[:64]
+        v_ip_now = client_ip(request)
         await _acquire_stream_slot(
             request.app,
             session.owner,
@@ -2872,8 +4450,14 @@ async def _proxy_ws_over_tunnel(
             ttl_secs=30.0,
             claim_id=req_claim_id,
             tab_id=req_tab_id,
-            v_ip=client_ip(request),
+            v_ip=v_ip_now,
         )
+        local_helper_nid = str(request.headers.get("X-LP-Local-Helper") or "").strip()
+        helper_sess = _find_lan_helper_session(request.app, session, v_ip_now, preferred_helper_nid=local_helper_nid)
+        if helper_sess is not None:
+            helper_punch_task = asyncio.create_task(
+                _orchestrate_helper_punch(request.app, session, helper_sess, timeout_secs=2.6)
+            )
 
     sid = uuid.uuid4().hex[:12]
     loop = asyncio.get_running_loop()
@@ -2943,12 +4527,45 @@ async def _proxy_ws_over_tunnel(
                 v_ip=client_ip(request),
             )
 
+        rt_ws_rec = None
+        if is_ws_video:
+            rt_ws_rec = request.app.setdefault("relay_traffic", {}).setdefault(
+                (session.owner, session.node_id),
+                {
+                    "server_wss_bytes": 0,
+                    "reported_turn_bytes": 0,
+                    "reported_wss_bytes": 0,
+                    "reported_local_helper_bytes": 0,
+                    "reported_p2p_direct_bytes": 0,
+                    "transport": "ws",
+                    "started_ts": int(time.time()),
+                },
+            )
+
         async def client_to_tunnel() -> None:
             async for msg in ws_client:
                 if msg.type == WSMsgType.BINARY:
+                    if rt_ws_rec is not None:
+                        rt_ws_rec["server_wss_bytes"] = int(rt_ws_rec.get("server_wss_bytes") or 0) + len(msg.data)
                     await session.send_binary(pack_frame(KIND_WS_BIN, sid, msg.data))
                 elif msg.type == WSMsgType.TEXT:
-                    await session.send_binary(pack_frame(KIND_WS_TEXT, sid, msg.data.encode("utf-8")))
+                    txt_payload = msg.data
+                    if is_ws_video and '"Request"' in txt_payload and '"bitrate"' in txt_payload:
+                        try:
+                            obj = json.loads(txt_payload)
+                            req_obj = obj.get("Request") if isinstance(obj, dict) else None
+                            if isinstance(req_obj, dict) and isinstance(req_obj.get("bitrate"), (int, float)):
+                                orig_b = int(req_obj["bitrate"])
+                                clamped_b = max(BITRATE_MIN_KBPS, min(SAFE_MODE_MAX_BITRATE_KBPS, orig_b))
+                                if clamped_b != orig_b:
+                                    req_obj["bitrate"] = clamped_b
+                                    txt_payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+                        except Exception:
+                            pass
+                    enc = txt_payload.encode("utf-8")
+                    if rt_ws_rec is not None:
+                        rt_ws_rec["server_wss_bytes"] = int(rt_ws_rec.get("server_wss_bytes") or 0) + len(enc)
+                    await session.send_binary(pack_frame(KIND_WS_TEXT, sid, enc))
                 elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
                     break
 
@@ -2958,6 +4575,8 @@ async def _proxy_ws_over_tunnel(
                 if item is None:
                     break
                 kind, data = item
+                if rt_ws_rec is not None:
+                    rt_ws_rec["server_wss_bytes"] = int(rt_ws_rec.get("server_wss_bytes") or 0) + len(data)
                 if sid in session.ws_video_sids and kind == KIND_WS_BIN and len(data) >= 2 and data[0] == 1:
                     session.ws_video_counts[sid] = max(0, session.ws_video_counts.get(sid, 0) - 1)
                     ts_dq = session.ws_video_ts.get(sid)
@@ -3059,10 +4678,18 @@ def create_app() -> web.Application:
     app["stream_owner_meta"] = {}
     app["kicked_claims"] = {}
     app["overlay_cache"] = {}
+    app["ota_cache"] = {}
+    app["ice_diag"] = {}
+    app["net_diag"] = {}
+    app["helper_punch_last"] = {}
+    app["helper_punch_by_loc"] = {}
+    app["relay_traffic"] = {}
     app.on_startup.append(_on_startup)
     app.on_shutdown.append(_on_shutdown)
 
     app.router.add_get("/lp-api/health", handle_health)
+    app.router.add_get("/lp-api/ota/status", handle_ota_status_get)
+    app.router.add_post("/lp-api/ota/upload", handle_ota_upload_post)
     app.router.add_post("/lp-api/self-guard/bind", handle_self_guard_bind)
     app.router.add_get("/lp-assets/{fname}", handle_peer_overlay_asset)
     app.router.add_post("/lp-api/register", handle_register_node)
@@ -3070,6 +4697,15 @@ def create_app() -> web.Application:
     app.router.add_post("/lp-api/me/reset-token", handle_reset_my_token)
     app.router.add_post("/lp-api/nodes/{node_id}/delete", handle_delete_node)
     app.router.add_get("/lp-api/nodes/{node_id}/lan-info", handle_node_lan_info)
+    app.router.add_post("/lp-api/nodes/{node_id}/p2p-coordinate", handle_node_p2p_coordinate_post)
+    app.router.add_post("/lp-api/nodes/{node_id}/p2p-probe", handle_node_p2p_probe_post)
+    app.router.add_post("/lp-api/nodes/{node_id}/ice-diag", handle_node_ice_diag_post)
+    app.router.add_get("/lp-api/nodes/{node_id}/ice-diag", handle_node_ice_diag_get)
+    app.router.add_get("/lp-api/nodes/{node_id}/net-diag", handle_node_net_diag_get)
+    app.router.add_post("/lp-api/nodes/{node_id}/helper-punch-test", handle_node_helper_punch_test_post)
+    app.router.add_get("/lp-api/nodes/{node_id}/net-diag/ping", handle_node_net_diag_ping)
+    app.router.add_get("/lp-api/nodes/{node_id}/net-diag/download", handle_node_net_diag_download)
+    app.router.add_post("/lp-api/nodes/{node_id}/net-diag/report", handle_node_net_diag_report_post)
     app.router.add_post("/lp-api/nodes/{node_id}/stream-claim", handle_node_stream_claim)
     app.router.add_post("/lp-api/nodes/{node_id}/stream-lease", handle_node_stream_lease)
     app.router.add_post("/lp-api/nodes/{node_id}/stream-release", handle_node_stream_release)

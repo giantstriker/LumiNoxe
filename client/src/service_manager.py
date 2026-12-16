@@ -990,7 +990,7 @@ def is_web_firewall_rule_ok(cfg: ClientConfig) -> bool:
     if not (has_allow and has_enabled):
         return False
 
-    # Also ensure the LAN Local Sunshine Bridge port (web_port + 1) is allowed inbound
+    # Also allow LAN Local Sunshine Bridge port (web_port + 1) on Private/Domain/Public
     lan_port = str(int(cfg.web_port) + 1)
     cp2 = run_hidden(
         ["netsh", "advfirewall", "firewall", "show", "rule", "name=LumiNoxe Local API", "verbose"],
@@ -1002,7 +1002,25 @@ def is_web_firewall_rule_ok(cfg: ClientConfig) -> bool:
     low2 = out2.lower()
     if lan_port not in low2 or "block" in low2 or "阻止" in low2:
         return False
-    return (("allow" in low2) or ("允许" in low2)) and (("yes" in low2) or ("是" in low2))
+    if not ((("allow" in low2) or ("允许" in low2)) and (("yes" in low2) or ("是" in low2))):
+        return False
+
+    # Also verify inbound UDP allow rule for LumiNoxeClient.exe / Python (IPv6 UDP Bridge)
+    try:
+        self_exe = os.path.normcase(str(Path(sys.executable).resolve()))
+    except Exception:
+        self_exe = os.path.normcase(str(sys.executable))
+    cp3 = run_hidden(
+        ["netsh", "advfirewall", "firewall", "show", "rule", "name=LumiNoxe IPv6 UDP Bridge", "verbose"],
+        timeout=6,
+    )
+    out3 = (cp3.stdout or "") + "\n" + (cp3.stderr or "")
+    if cp3.returncode != 0 or not out3.strip():
+        return False
+    low3 = out3.lower()
+    if self_exe not in low3 or "block" in low3 or "阻止" in low3:
+        return False
+    return (("allow" in low3) or ("允许" in low3)) and (("yes" in low3) or ("是" in low3))
 
 
 def ensure_web_firewall_rule(
@@ -1054,8 +1072,27 @@ def ensure_web_firewall_rule(
             ],
             timeout=8,
         )
+        # Allow inbound UDP for LumiNoxeClient.exe / Python (IPv6 <-> IPv4 UDP P2P Bridge)
+        try:
+            self_exe_str = str(Path(sys.executable).resolve())
+        except Exception:
+            self_exe_str = str(sys.executable)
+        run_hidden(["netsh", "advfirewall", "firewall", "delete", "rule", "name=LumiNoxe IPv6 UDP Bridge"], timeout=6)
+        run_hidden(
+            [
+                "netsh", "advfirewall", "firewall", "add", "rule",
+                "name=LumiNoxe IPv6 UDP Bridge",
+                "dir=in",
+                "action=allow",
+                "protocol=UDP",
+                f"program={self_exe_str}",
+                "enable=yes",
+                "profile=any",
+            ],
+            timeout=8,
+        )
         if cp.returncode == 0 or is_web_firewall_rule_ok(cfg):
-            log("已自动添加 Windows 防火墙入站放行规则 (web-server.exe + 局域网联动桥)，支持局域网与 P2P 直连。")
+            log("已自动添加 Windows 防火墙入站放行规则 (web-server.exe + 局域网联动桥 + IPv6 UDP 直连桥)，支持局域网与 P2P 直连。")
             return True
         err_out = ((cp.stdout or "") + " " + (cp.stderr or "")).strip()
         log(f"[警告] 添加 Windows 防火墙规则失败 (rc={cp.returncode}): {err_out[:120]}")
@@ -1066,13 +1103,20 @@ def ensure_web_firewall_rule(
 
     log("检测到 Windows 防火墙尚未放行 web-server.exe，正在请求管理员权限添加放行规则（用于局域网/P2P 直连）...")
     lan_api_port = int(cfg.web_port) + 1
+    try:
+        self_exe_str = str(Path(sys.executable).resolve())
+    except Exception:
+        self_exe_str = str(sys.executable)
     cmd_args = (
         f'/c netsh advfirewall firewall delete rule name="{FW_RULE_WEB_NAME}" >nul 2>&1 & '
         f'netsh advfirewall firewall add rule name="{FW_RULE_WEB_NAME}" '
         f'dir=in action=allow program="{exe_str}" enable=yes profile=any & '
         f'netsh advfirewall firewall delete rule name="LumiNoxe Local API" >nul 2>&1 & '
         f'netsh advfirewall firewall add rule name="LumiNoxe Local API" '
-        f'dir=in action=allow protocol=TCP localport={lan_api_port} enable=yes profile=any'
+        f'dir=in action=allow protocol=TCP localport={lan_api_port} enable=yes profile=any & '
+        f'netsh advfirewall firewall delete rule name="LumiNoxe IPv6 UDP Bridge" >nul 2>&1 & '
+        f'netsh advfirewall firewall add rule name="LumiNoxe IPv6 UDP Bridge" '
+        f'dir=in action=allow protocol=UDP program="{self_exe_str}" enable=yes profile=any'
     )
     try:
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", cmd_args, None, 0)

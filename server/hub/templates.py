@@ -7,14 +7,89 @@ from typing import Any
 from i18n import LANG_SWITCHER_CSS, LANG_SWITCHER_JS, format_duration_i18n, render_lang_switcher, tr
 from storage import format_bytes
 
+LANDSCAPE = '''<svg class="landscape" aria-hidden="true" viewBox="0 0 460 116" preserveAspectRatio="xMidYMax slice">
+  <defs>
+    <pattern id="hatch" width="4" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(34)">
+      <path d="M0 0V5" stroke="#927658" stroke-width=".85"/>
+    </pattern>
+    <path id="ridge" d="M0 42Q26 46 52 62T108 78Q139 79 174 92T246 116H0Z"/>
+  </defs>
+  <circle cx="305" cy="52" r="30" fill="#d97757"/>
+  <path d="M0 80L59 43L78 49L124 28L181 63L206 55L259 83L325 60L343 65L413 34L460 67V116H0Z" fill="#e5daca"/>
+  <path d="M0 82Q49 54 96 60T192 83T294 76T384 61T460 34V116H0Z" fill="#c7c8b6"/>
+  <path d="M460 52Q413 57 370 80T243 94T130 116H460Z" fill="#8c9984"/>
+  <use href="#ridge" fill="#f1e1cb"/><use href="#ridge" fill="url(#hatch)"/>
+  <path d="M460 80Q414 72 356 93T245 116H460Z" fill="#56685b"/>
+  <path d="M0 82Q43 74 90 94T188 116H0Z" fill="#ad7154"/>
+  <path d="M178 28q7 0 10 5q3-7 10-8m7 16q5-1 8 3q2-5 8-6m-11-22q4 0 6 3q1-4 6-5" fill="none" stroke="#635745" stroke-linecap="round" stroke-width="1.5"/>
+</svg>'''
+
+EDITORIAL_CSS = """
+  :root {
+    --lp-paper:#f9f8f5; --lp-oat:#f0eee6; --lp-card:#fffefa; --lp-line:#e5e3db;
+    --lp-ink:#292824; --lp-muted:#706e65; --lp-clay:#d97757; --lp-rust:#ad4f32;
+    --lp-serif:Georgia,"Noto Serif SC","Songti SC",SimSun,"Yu Mincho",serif;
+  }
+  h1,h2,.name { font-family:var(--lp-serif); text-wrap:balance; overflow-wrap:anywhere }
+  button,input { font-family:inherit }
+  a,button,input { transition:background-color .16s,border-color .16s,box-shadow .16s }
+  :focus-visible { outline:2px solid var(--lp-clay); outline-offset:3px }
+  .lang-box-btn,.lang-menu,.lang-opt { background:var(--lp-card); border-color:var(--lp-line); color:var(--lp-ink); box-shadow:none }
+  .lang-menu { box-shadow:0 8px 24px #33250d12 }
+  .lang-box-btn:hover,.lang-opt:hover,.lang-opt.active { background:var(--lp-oat); color:var(--lp-rust); border-color:#d9c4b6 }
+  body:has(>.box) { padding:68px 16px 32px }
+  body .box { max-width:460px; padding:32px 38px; border-radius:22px }
+  .landscape { display:block; width:100%; pointer-events:none }
+  .box .landscape { margin:-32px -38px 28px; width:calc(100% + 76px); border-radius:21px 21px 0 0; background:#f6efe3 }
+  .box h1 { font-size:clamp(22px,4vw,27px); letter-spacing:-.025em }
+  .box p.sub,.note,.foot { line-height:1.75 }
+  .box label { margin:17px 0 7px; font-weight:600 }
+  .box input,.tok { color:var(--lp-ink); background:#fbfaf7; border-color:#dad7cd }
+  .box input { min-height:44px }
+  .box input:focus { outline:none; border-color:var(--lp-clay); box-shadow:0 0 0 3px #d977571c }
+  .cap-row input::placeholder { text-overflow:ellipsis }
+  .box .cap-img { width:min(40%,156px); height:44px }
+  .box .submit-btn { min-height:46px; margin-top:24px; border-radius:12px }
+  .submit-btn:after { content:" →"; margin-left:8px }
+  .wrap { overflow-wrap:anywhere }
+  .wrap header { padding:24px 0; margin-bottom:24px; gap:18px }
+  .wrap h1 { font-size:clamp(25px,3vw,36px); letter-spacing:-.025em }
+  .wrap h2 { font-size:20px; color:var(--lp-ink) }
+  .wrap .stats { margin-top:10px; line-height:1.7 }
+  .wrap .token-bar { padding:14px 18px; margin-bottom:24px; border-color:transparent }
+  .wrap .token-val { display:inline-block; background:#fffaf3; margin:3px }
+  .wrap .grid { gap:20px; grid-template-columns:repeat(auto-fill,minmax(min(100%,296px),1fr)) }
+  .grid .card { padding:22px; border-radius:18px; box-shadow:0 4px 18px #33250d05; gap:7px }
+  .grid .offline { opacity:1; background:#f4f3ef; color:#66645d }
+  .card .name { font-size:22px; margin:14px 0 4px }
+  .name svg { width:24px; vertical-align:-4px; margin-right:10px; color:var(--lp-rust) }
+  .offline .name svg { color:var(--lp-muted) }
+  .card .meta { line-height:1.6; overflow-wrap:anywhere }
+  .card .card-actions { margin-top:auto; padding-top:16px; flex-wrap:wrap }
+  .card .btn-lan { white-space:normal }
+  .btn-del { flex-shrink:0 }
+  .wrap .panel { overflow-x:auto; padding:22px }
+  .wrap th { background:var(--lp-oat) }
+  .wrap .empty { padding:0 0 40px; overflow:hidden; background:var(--lp-card); border:1px solid var(--lp-line) }
+  .empty .landscape { max-width:460px; margin:0 auto 28px; mask-image:linear-gradient(90deg,transparent,#000 22%,#000 78%,transparent) }
+  .empty-sub { padding:0 16px }
+  @media(max-width:540px) {
+    body .box { padding:24px 20px }
+    .box .landscape { margin:-24px -20px 22px; width:calc(100% + 40px) }
+    .wrap header { padding:8px 0 18px }
+    .wrap .hdr-actions { gap:6px }
+    .wrap .panel { padding:14px }
+  }
+"""
+
 BASE_CSS = (
     """
   * { box-sizing: border-box; }
   body {
     margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "Meiryo", sans-serif;
-    background: linear-gradient(135deg, #0b1220 0%, #16243d 100%); color: #e8eef7; min-height: 100vh;
+    background: var(--lp-paper); color: var(--lp-ink); min-height: 100vh;
   }
-  a { color: #60a5fa; }
+  a { color: #923f28; }
 """
     + LANG_SWITCHER_CSS
 )
@@ -33,11 +108,11 @@ def _captcha_css() -> str:
   .cap-row input { flex: 1; min-width: 0; }
   .cap-img {
     flex: 0 0 auto; width: 156px; height: 42px; border-radius: 9px; overflow: hidden;
-    border: 1px solid #304970; background: #0c1629; cursor: pointer;
+    border: 1px solid var(--lp-line); background: var(--lp-card); cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
   .cap-img svg { width: 100%; height: 100%; display: block; }
-  .cap-img:hover { border-color: #60a5fa; }
+  .cap-img:hover { border-color: #923f28; }
 """
 
 
@@ -113,31 +188,33 @@ def render_login(
   {BASE_CSS}
   body {{ display: flex; align-items: center; justify-content: center; padding: 16px; }}
   .box {{
-    width: 100%; max-width: 390px; background: #132038; border: 1px solid #263b5e;
-    border-radius: 16px; padding: 28px 26px; box-shadow: 0 20px 50px rgba(0,0,0,.45);
+    width: 100%; max-width: 390px; background: var(--lp-card); border: 1px solid var(--lp-line);
+    border-radius: 16px; padding: 28px 26px; box-shadow: 0 12px 42px rgba(65,49,26,.06);
   }}
   h1 {{ margin: 0 0 6px; font-size: 22px; }}
-  p.sub {{ margin: 0 0 20px; color: #8da2c0; font-size: 13px; }}
-  label {{ display: block; font-size: 13px; color: #b7c8e0; margin: 12px 0 6px; }}
+  p.sub {{ margin: 0 0 20px; color: var(--lp-muted); font-size: 13px; }}
+  label {{ display: block; font-size: 13px; color: var(--lp-ink); margin: 12px 0 6px; }}
   input {{
-    width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid #304970;
-    background: #0c1629; color: #fff; font-size: 14px; outline: none;
+    width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--lp-line);
+    background: var(--lp-card); color: var(--lp-ink); font-size: 14px; outline: none;
   }}
-  input:focus {{ border-color: #4ea1ff; }}
+  input:focus {{ border-color: var(--lp-clay); }}
   button.submit-btn {{
     margin-top: 20px; width: 100%; padding: 11px; border: 0; border-radius: 10px;
-    background: #2563eb; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer;
+    background: var(--lp-rust); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer;
   }}
-  button.submit-btn:hover {{ background: #1d4ed8; }}
-  .err {{ margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.4); color: #fca5a5; font-size: 13px; }}
-  .info {{ margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: rgba(34,197,94,.14); border: 1px solid rgba(34,197,94,.4); color: #86efac; font-size: 13px; }}
-  .foot {{ margin-top: 16px; text-align: center; font-size: 13px; color: #8da2c0; }}
+  button.submit-btn:hover {{ background: #923f28; }}
+  .err {{ margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: rgba(192,72,53,.15); border: 1px solid rgba(192,72,53,.4); color: #992f29; font-size: 13px; }}
+  .info {{ margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: rgba(61,130,93,.14); border: 1px solid rgba(61,130,93,.4); color: #28644b; font-size: 13px; }}
+  .foot {{ margin-top: 16px; text-align: center; font-size: 13px; color: var(--lp-muted); }}
   {_captcha_css()}
+  {EDITORIAL_CSS}
 </style>
 </head>
 <body>
   {render_lang_switcher(lang, fixed=True)}
   <form class="box" method="post" action="/lp-auth/login">
+    {LANDSCAPE}
     <h1>{safe_title}</h1>
     <p class="sub">{html.escape(tr(lang, "login_sub"))}</p>
     {err_html}{info_html}
@@ -158,18 +235,18 @@ def render_login(
 
 def _pw_strength_css() -> str:
     return """
-  .pw-meter { margin-top: 8px; padding: 9px 11px; border-radius: 9px; background: #0c1629; border: 1px solid #263b5e; }
+  .pw-meter { margin-top: 8px; padding: 9px 11px; border-radius: 9px; background: var(--lp-card); border: 1px solid var(--lp-line); }
   .pw-bars { display: flex; gap: 5px; margin-bottom: 6px; }
-  .pw-bar { flex: 1; height: 5px; border-radius: 99px; background: #1e2f4d; transition: background .2s; }
-  .pw-row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 6px; color: #94a3b8; }
+  .pw-bar { flex: 1; height: 5px; border-radius: 99px; background: var(--lp-line); transition: background .2s; }
+  .pw-row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-bottom: 6px; color: var(--lp-muted); }
   .pw-lvl { font-weight: 600; }
-  .pw-rules { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 11px; color: #94a3b8; }
+  .pw-rules { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: 11px; color: var(--lp-muted); }
   .pw-rule { display: inline-flex; align-items: center; gap: 3px; }
-  .pw-rule.ok { color: #4ade80; }
-  .pw-rule.bad { color: #f87171; }
+  .pw-rule.ok { color: #28644b; }
+  .pw-rule.bad { color: #992f29; }
   .pw-match { margin-top: 5px; font-size: 12px; min-height: 16px; }
-  .pw-match.ok { color: #4ade80; }
-  .pw-match.bad { color: #f87171; }
+  .pw-match.ok { color: #28644b; }
+  .pw-match.bad { color: #992f29; }
 """
 
 
@@ -226,12 +303,12 @@ def _pw_strength_js(lang: str) -> str:
         "  const hasLen=v.length>=8, hasUp=/[A-Z]/.test(v), hasLo=/[a-z]/.test(v);"
         "  const hasDig=/[0-9]/.test(v), hasSym=/[^A-Za-z0-9]/.test(v);"
         "  const ok=hasLen&&hasUp&&hasLo;"
-        "  let score=0, label=S.empty, color='#64748b';"
+        "  let score=0, label=S.empty, color='var(--lp-muted)';"
         "  if(v.length>0){"
-        "    if(!ok){ score=1; label=S.weak; color='#ef4444'; }"
-        "    else if(v.length>=12 && hasDig && hasSym){ score=4; label=S.vstrong; color='#10b981'; }"
-        "    else if(v.length>=12 || (hasDig && hasSym) || (v.length>=10 && (hasDig||hasSym))){ score=3; label=S.strong; color='#22c55e'; }"
-        "    else { score=2; label=S.medium; color='#f59e0b'; }"
+        "    if(!ok){ score=1; label=S.weak; color='#b54533'; }"
+        "    else if(v.length>=12 && hasDig && hasSym){ score=4; label=S.vstrong; color='#146444'; }"
+        "    else if(v.length>=12 || (hasDig && hasSym) || (v.length>=10 && (hasDig||hasSym))){ score=3; label=S.strong; color='#28644b'; }"
+        "    else { score=2; label=S.medium; color='#965412'; }"
         "  }"
         "  return {hasLen,hasUp,hasLo,ok,score,label,color};"
         "}"
@@ -243,7 +320,7 @@ def _pw_strength_js(lang: str) -> str:
         "  const v=pw.value||'';"
         "  const st=evalPw(v);"
         "  const typed=v.length>0;"
-        "  bars.forEach(function(b,i){ b.style.background=(i<st.score)?st.color:'#1e2f4d'; });"
+        "  bars.forEach(function(b,i){ b.style.background=(i<st.score)?st.color:'var(--lp-line)'; });"
         "  lvl.textContent=st.label; lvl.style.color=st.color;"
         "  setRule(rLen,st.hasLen,S.rLen,typed);"
         "  setRule(rUp,st.hasUp,S.rUp,typed);"
@@ -287,31 +364,33 @@ def render_register(
   {BASE_CSS}
   body {{ display: flex; align-items: center; justify-content: center; padding: 16px; }}
   .box {{
-    width: 100%; max-width: 420px; background: #132038; border: 1px solid #263b5e;
-    border-radius: 16px; padding: 28px 26px; box-shadow: 0 20px 50px rgba(0,0,0,.45);
+    width: 100%; max-width: 420px; background: var(--lp-card); border: 1px solid var(--lp-line);
+    border-radius: 16px; padding: 28px 26px; box-shadow: 0 12px 42px rgba(65,49,26,.06);
   }}
   h1 {{ margin: 0 0 6px; font-size: 21px; }}
-  p.sub {{ margin: 0 0 18px; color: #8da2c0; font-size: 13px; line-height: 1.5; }}
-  label {{ display: block; font-size: 13px; color: #b7c8e0; margin: 11px 0 5px; }}
+  p.sub {{ margin: 0 0 18px; color: var(--lp-muted); font-size: 13px; line-height: 1.5; }}
+  label {{ display: block; font-size: 13px; color: var(--lp-ink); margin: 11px 0 5px; }}
   input {{
-    width: 100%; padding: 10px 13px; border-radius: 10px; border: 1px solid #304970;
-    background: #0c1629; color: #fff; font-size: 14px; outline: none;
+    width: 100%; padding: 10px 13px; border-radius: 10px; border: 1px solid var(--lp-line);
+    background: var(--lp-card); color: var(--lp-ink); font-size: 14px; outline: none;
   }}
-  input:focus {{ border-color: #4ea1ff; }}
+  input:focus {{ border-color: var(--lp-clay); }}
   button.submit-btn {{
     margin-top: 20px; width: 100%; padding: 11px; border: 0; border-radius: 10px;
-    background: #16a34a; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer;
+    background: var(--lp-rust); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer;
   }}
-  button.submit-btn:hover {{ background: #15803d; }}
-  .err {{ margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.4); color: #fca5a5; font-size: 13px; }}
-  .foot {{ margin-top: 16px; text-align: center; font-size: 13px; color: #8da2c0; }}
+  button.submit-btn:hover {{ background: #923f28; }}
+  .err {{ margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: rgba(192,72,53,.15); border: 1px solid rgba(192,72,53,.4); color: #992f29; font-size: 13px; }}
+  .foot {{ margin-top: 16px; text-align: center; font-size: 13px; color: var(--lp-muted); }}
   {_pw_strength_css()}
   {_captcha_css()}
+  {EDITORIAL_CSS}
 </style>
 </head>
 <body>
   {render_lang_switcher(lang, fixed=True)}
   <form class="box" method="post" action="/lp-auth/register">
+    {LANDSCAPE}
     <h1>{html.escape(tr(lang, "reg_heading"))}</h1>
     <p class="sub">{tr(lang, "reg_sub")}</p>
     {err_html}
@@ -349,39 +428,41 @@ def render_setup(title: str, error: str = "", lang: str = "zh-CN") -> str:
   {BASE_CSS}
   body {{ display: flex; align-items: center; justify-content: center; padding: 16px; }}
   .box {{
-    width: 100%; max-width: 440px; background: #132038; border: 1px solid #2e5a96;
-    border-radius: 16px; padding: 28px 26px; box-shadow: 0 20px 50px rgba(0,0,0,.45);
+    width: 100%; max-width: 440px; background: var(--lp-card); border: 1px solid var(--lp-line);
+    border-radius: 16px; padding: 28px 26px; box-shadow: 0 12px 42px rgba(65,49,26,.06);
   }}
   .badge {{
-    display: inline-block; font-size: 12px; font-weight: 600; color: #93c5fd;
-    background: rgba(59,130,246,.16); border: 1px solid rgba(59,130,246,.35);
+    display: inline-block; font-size: 12px; font-weight: 600; color: #923f28;
+    background: var(--lp-oat); border: 1px solid var(--lp-line);
     padding: 3px 10px; border-radius: 999px; margin-bottom: 10px;
   }}
   h1 {{ margin: 0 0 8px; font-size: 21px; }}
-  p.sub {{ margin: 0 0 16px; color: #8da2c0; font-size: 13px; line-height: 1.6; }}
+  p.sub {{ margin: 0 0 16px; color: var(--lp-muted); font-size: 13px; line-height: 1.6; }}
   .tip {{
     margin: 0 0 16px; padding: 10px 12px; border-radius: 8px;
-    background: rgba(34,197,94,.1); border: 1px solid rgba(34,197,94,.3);
-    color: #bbf7d0; font-size: 12px; line-height: 1.55;
+    background: rgba(61,130,93,.1); border: 1px solid rgba(61,130,93,.3);
+    color: #28644b; font-size: 12px; line-height: 1.55;
   }}
-  label {{ display: block; font-size: 13px; color: #b7c8e0; margin: 11px 0 5px; }}
+  label {{ display: block; font-size: 13px; color: var(--lp-ink); margin: 11px 0 5px; }}
   input {{
-    width: 100%; padding: 10px 13px; border-radius: 10px; border: 1px solid #304970;
-    background: #0c1629; color: #fff; font-size: 14px; outline: none;
+    width: 100%; padding: 10px 13px; border-radius: 10px; border: 1px solid var(--lp-line);
+    background: var(--lp-card); color: var(--lp-ink); font-size: 14px; outline: none;
   }}
-  input:focus {{ border-color: #4ea1ff; }}
+  input:focus {{ border-color: var(--lp-clay); }}
   button.submit-btn {{
     margin-top: 20px; width: 100%; padding: 11px; border: 0; border-radius: 10px;
-    background: #2563eb; color: #fff; font-size: 15px; font-weight: 600; cursor: pointer;
+    background: var(--lp-rust); color: #fff; font-size: 15px; font-weight: 600; cursor: pointer;
   }}
-  button.submit-btn:hover {{ background: #1d4ed8; }}
-  .err {{ margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: rgba(239,68,68,.15); border: 1px solid rgba(239,68,68,.4); color: #fca5a5; font-size: 13px; }}
+  button.submit-btn:hover {{ background: #923f28; }}
+  .err {{ margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: rgba(192,72,53,.15); border: 1px solid rgba(192,72,53,.4); color: #992f29; font-size: 13px; }}
   {_pw_strength_css()}
+  {EDITORIAL_CSS}
 </style>
 </head>
 <body>
   {render_lang_switcher(lang, fixed=True)}
   <form class="box" method="post" action="/setup">
+    {LANDSCAPE}
     <div class="badge">{html.escape(tr(lang, "setup_badge"))}</div>
     <h1>{html.escape(tr(lang, "setup_heading"))}</h1>
     <p class="sub">{html.escape(tr(lang, "setup_sub"))}</p>
@@ -429,13 +510,13 @@ def render_token_once(title: str, username: str, plain_token: str, is_admin: boo
   {BASE_CSS}
   body {{ display: flex; align-items: center; justify-content: center; padding: 16px; }}
   .box {{
-    width: 100%; max-width: 520px; background: #132038; border: 1px solid #22c55e;
-    border-radius: 16px; padding: 28px 26px; box-shadow: 0 20px 50px rgba(0,0,0,.45);
+    width: 100%; max-width: 520px; background: var(--lp-card); border: 1px solid #28644b;
+    border-radius: 16px; padding: 28px 26px; box-shadow: 0 12px 42px rgba(65,49,26,.06);
   }}
-  h1 {{ margin: 0 0 8px; font-size: 21px; color: #86efac; }}
-  p {{ margin: 0 0 14px; color: #b7c8e0; font-size: 13px; line-height: 1.6; }}
+  h1 {{ margin: 0 0 8px; font-size: 21px; color: #28644b; }}
+  p {{ margin: 0 0 14px; color: var(--lp-ink); font-size: 13px; line-height: 1.6; }}
   .tok {{
-    background: #0a1324; border: 1px solid #304970; border-radius: 10px; padding: 14px;
+    background: var(--lp-oat); border: 1px solid var(--lp-line); border-radius: 10px; padding: 14px;
     font-family: Consolas, monospace; font-size: 15px; color: #fff; word-break: break-all; margin-bottom: 16px;
   }}
   .btns {{ display: flex; gap: 10px; flex-wrap: wrap; }}
@@ -443,14 +524,16 @@ def render_token_once(title: str, username: str, plain_token: str, is_admin: boo
     flex: 1; min-width: 140px; text-align: center; padding: 11px; border: 0; border-radius: 10px;
     font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: none;
   }}
-  button.act-btn {{ background: #16a34a; color: #fff; }}
-  a.go {{ background: #2563eb; color: #fff; }}
-  a.go.admin {{ background: #7c3aed; color: #fff; }}
+  button.act-btn {{ background: #28644b; color: #fff; }}
+  a.go {{ background: var(--lp-rust); color: #fff; }}
+  a.go.admin {{ background: var(--lp-rust); color: #fff; }}
+  {EDITORIAL_CSS}
 </style>
 </head>
 <body>
   {render_lang_switcher(lang, fixed=True)}
   <div class="box">
+    {LANDSCAPE}
     <h1>{heading}</h1>
     <p>{tr(lang, "tok_desc")}</p>
     <div id="tok" class="tok">{safe_tok}</div>
@@ -542,7 +625,7 @@ def render_portal(
             </div>
             <button class="btn-del" type="button" title="{html.escape(tr(lang, "portal_remove_title"))}" data-id="{nid}" data-name="{name}" onclick="delNode(this)">{html.escape(tr(lang, "portal_remove"))}</button>
           </div>
-          <div class="name">{name}</div>
+          <div class="name"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M12 17v4m-5 0h10"/></svg>{name}</div>
           <div class="meta">{html.escape(tr(lang, "portal_node_meta", nid=nid))}</div>
           <div class="meta">{html.escape(tr(lang, "portal_last_seen", seen=seen))}</div>
           <div class="card-actions">{enter_btn}</div>
@@ -551,6 +634,7 @@ def render_portal(
     if not cards_html:
         grid_body = f"""
         <div class="empty">
+          {LANDSCAPE}
           <div class="empty-title">{html.escape(tr(lang, "portal_empty_title"))}</div>
           <div class="empty-sub">{tr(lang, "portal_empty_sub")}</div>
         </div>"""
@@ -586,88 +670,89 @@ def render_portal(
   .wrap {{ max-width: 960px; margin: 0 auto; }}
   header {{
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 12px; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid #1e3150;
+    gap: 12px; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--lp-line);
   }}
   h1 {{ margin: 0; font-size: 23px; }}
-  .stats {{ color: #8da2c0; font-size: 13px; margin-top: 4px; }}
+  .stats {{ color: var(--lp-muted); font-size: 13px; margin-top: 4px; }}
   .hdr-actions {{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }}
   .btn-ghost {{
-    background: #162540; color: #cbd5e1; border: 1px solid #2b436b;
+    background: var(--lp-card); color: var(--lp-ink); border: 1px solid var(--lp-line);
     padding: 7px 12px; border-radius: 9px; cursor: pointer; font-size: 13px; text-decoration: none;
   }}
-  .btn-ghost:hover {{ border-color: #4ea1ff; color: #fff; }}
+  .btn-ghost:hover {{ border-color: var(--lp-clay); color: var(--lp-rust); }}
   .btn-admin {{
-    background: #1e3a5f; color: #93c5fd; border: 1px solid #3b82f6;
+    background: #f9ece4; color: #923f28; border: 1px solid var(--lp-clay);
     padding: 7px 12px; border-radius: 9px; font-size: 13px; text-decoration: none; font-weight: 600;
   }}
   .token-bar {{
-    background: #111d34; border: 1px solid #243b61; border-radius: 12px;
+    background: var(--lp-oat); border: 1px solid var(--lp-line); border-radius: 12px;
     padding: 12px 16px; margin-bottom: 14px; display: flex; flex-wrap: wrap;
     align-items: center; justify-content: space-between; gap: 10px;
   }}
-  .token-left {{ font-size: 13px; color: #9fb4d3; }}
-  .token-val {{ font-family: Consolas, monospace; color: #e2e8f0; background: #0a1324; padding: 4px 10px; border-radius: 7px; margin-left: 6px; }}
+  .token-left {{ font-size: 13px; color: var(--lp-muted); }}
+  .token-val {{ font-family: Consolas, monospace; color: var(--lp-ink); background: var(--lp-oat); padding: 4px 10px; border-radius: 7px; margin-left: 6px; }}
   .new-secret {{
-    display: none; background: rgba(34,197,94,.12); border: 1px solid rgba(34,197,94,.45);
-    border-radius: 12px; padding: 12px 16px; margin-bottom: 18px; font-size: 13px; color: #bbf7d0;
+    display: none; background: rgba(61,130,93,.12); border: 1px solid rgba(61,130,93,.45);
+    border-radius: 12px; padding: 12px 16px; margin-bottom: 18px; font-size: 13px; color: #28644b;
   }}
   .btn-sm {{
-    background: #1d3254; color: #dbeafe; border: 1px solid #33507d;
+    background: var(--lp-card); color: var(--lp-ink); border: 1px solid var(--lp-line);
     padding: 6px 11px; border-radius: 7px; cursor: pointer; font-size: 12px;
   }}
-  .btn-sm.danger {{ background: #3b1d24; border-color: #7f1d1d; color: #fca5a5; }}
+  .btn-sm.danger {{ background: #f9ece4; border-color: #e9c7bc; color: #992f29; }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }}
   .card {{
-    background: #132038; border: 1px solid #274069; border-radius: 14px; padding: 18px;
+    background: var(--lp-card); border: 1px solid var(--lp-line); border-radius: 14px; padding: 18px;
     display: flex; flex-direction: column; gap: 8px; transition: border-color .15s, transform .15s;
   }}
-  .card:hover {{ border-color: #4ea1ff; transform: translateY(-2px); }}
-  .card.offline {{ opacity: .68; border-color: #1f2e4a; }}
+  .card:hover {{ border-color: var(--lp-clay); transform: translateY(-2px); }}
+  .card.offline {{ opacity: .68; border-color: var(--lp-line); }}
   .card-top {{ display: flex; align-items: center; justify-content: space-between; }}
   .dot {{ font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; }}
-  .dot.on {{ background: rgba(34,197,94,.16); color: #86efac; }}
-  .dot.off {{ background: rgba(148,163,184,.14); color: #94a3b8; }}
+  .dot.on {{ background: rgba(61,130,93,.16); color: #28644b; }}
+  .dot.off {{ background: rgba(148,163,184,.14); color: var(--lp-muted); }}
   .ver-pill {{
     font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
-    background: rgba(56,189,248,.14); border: 1px solid rgba(56,189,248,.32);
-    color: #7dd3fc; font-family: ui-monospace, Consolas, monospace;
+    background: rgba(183,92,57,.14); border: 1px solid rgba(183,92,57,.32);
+    color: #923f28; font-family: ui-monospace, Consolas, monospace;
   }}
   .ver-pill.legacy {{
-    background: rgba(245,158,11,.14); border-color: rgba(245,158,11,.32); color: #fcd34d;
+    background: rgba(245,158,11,.14); border-color: rgba(245,158,11,.32); color: #875612;
   }}
   .self-pill {{
     font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
-    background: rgba(239,68,68,.16); border: 1px solid rgba(239,68,68,.42); color: #fca5a5;
+    background: rgba(192,72,53,.16); border: 1px solid rgba(192,72,53,.42); color: #992f29;
   }}
-  .card.self-host {{ border-color: rgba(239,68,68,.45); }}
-  .btn-enter.self-blocked {{ cursor: not-allowed; background: #2a1820; border: 1px solid #7f1d1d; color: #fca5a5; }}
+  .card.self-host {{ border-color: rgba(192,72,53,.45); }}
+  .btn-enter.self-blocked {{ cursor: not-allowed; background: #f9ece4; border: 1px solid #e9c7bc; color: #992f29; }}
   .card.self-host .btn-lan {{ display: none !important; }}
-  .btn-del {{ background: transparent; border: 0; color: #64748b; cursor: pointer; font-size: 12px; padding: 2px 6px; }}
-  .btn-del:hover {{ color: #f87171; }}
+  .btn-del {{ background: transparent; border: 0; color: var(--lp-muted); cursor: pointer; font-size: 12px; padding: 2px 6px; }}
+  .btn-del:hover {{ color: #992f29; }}
   .name {{ font-size: 19px; font-weight: 700; margin-top: 4px; word-break: break-word; }}
-  .meta {{ font-size: 12px; color: #8da2c0; }}
+  .meta {{ font-size: 12px; color: var(--lp-muted); }}
   .card-actions {{ margin-top: 10px; display: flex; flex-direction: row; align-items: stretch; gap: 8px; }}
   .btn-enter {{
     flex: 1 1 auto; display: flex; align-items: center; justify-content: center;
     text-align: center; padding: 10px 12px; border-radius: 10px;
-    background: #2563eb; color: #fff; text-decoration: none; font-weight: 600; font-size: 14px;
+    background: var(--lp-rust); color: #fff; text-decoration: none; font-weight: 600; font-size: 14px;
   }}
-  .btn-enter:hover {{ background: #1d4ed8; }}
-  .btn-enter.disabled {{ background: #1e2d48; color: #94a3b8; }}
+  .btn-enter:hover {{ background: #923f28; }}
+  .btn-enter.disabled {{ background: var(--lp-oat); color: var(--lp-muted); }}
   .btn-lan {{
     display: none; flex: 0 0 auto; align-items: center; justify-content: center;
     text-align: center; padding: 7px 11px; border-radius: 10px;
-    background: #172744; border: 1px solid #35588c; color: #93c5fd;
+    background: var(--lp-card); border: 1px solid var(--lp-line); color: #923f28;
     text-decoration: none; font-weight: 600; font-size: 12px; white-space: nowrap;
   }}
   .btn-lan.show {{ display: inline-flex; }}
-  .btn-lan:hover {{ background: #1e355c; border-color: #60a5fa; color: #e0f2fe; }}
+  .btn-lan:hover {{ background: var(--lp-oat); border-color: #923f28; color: #923f28; }}
   .empty {{
-    text-align: center; padding: 52px 20px; background: #111c32;
-    border: 1px dashed #2b436b; border-radius: 16px;
+    text-align: center; padding: 52px 20px; background: var(--lp-card);
+    border: 1px dashed var(--lp-line); border-radius: 16px;
   }}
   .empty-title {{ font-size: 18px; font-weight: 600; margin-bottom: 10px; }}
-  .empty-sub {{ font-size: 13px; color: #8da2c0; line-height: 1.7; }}
+  .empty-sub {{ font-size: 13px; color: var(--lp-muted); line-height: 1.7; }}
+  {EDITORIAL_CSS}
 </style>
 </head>
 <body>
@@ -977,42 +1062,43 @@ def render_admin(
   .wrap {{ max-width: 1080px; margin: 0 auto; }}
   header {{
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 12px; margin-bottom: 22px; padding-bottom: 14px; border-bottom: 1px solid #1e3150;
+    gap: 12px; margin-bottom: 22px; padding-bottom: 14px; border-bottom: 1px solid var(--lp-line);
   }}
   h1 {{ margin: 0; font-size: 22px; }}
-  h2 {{ margin: 0 0 12px; font-size: 16px; color: #93c5fd; }}
+  h2 {{ margin: 0 0 12px; font-size: 16px; color: #923f28; }}
   .panel {{
-    background: #132038; border: 1px solid #243b61; border-radius: 14px;
+    background: var(--lp-card); border: 1px solid var(--lp-line); border-radius: 14px;
     padding: 18px; margin-bottom: 22px; overflow-x: auto;
   }}
-  .note {{ font-size: 12px; color: #8da2c0; margin: 0 0 12px; }}
+  .note {{ font-size: 12px; color: var(--lp-muted); margin: 0 0 12px; }}
   .btn-ghost {{
-    background: #162540; color: #cbd5e1; border: 1px solid #2b436b;
+    background: var(--lp-card); color: var(--lp-ink); border: 1px solid var(--lp-line);
     padding: 7px 12px; border-radius: 9px; cursor: pointer; font-size: 13px; text-decoration: none;
   }}
   .gen-row {{ display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }}
   input[type=text] {{
-    padding: 8px 12px; border-radius: 8px; border: 1px solid #304970;
-    background: #0c1629; color: #fff; font-size: 13px; min-width: 220px;
+    padding: 8px 12px; border-radius: 8px; border: 1px solid var(--lp-line);
+    background: var(--lp-card); color: var(--lp-ink); font-size: 13px; min-width: 220px;
   }}
   .btn-primary {{
-    background: #2563eb; color: #fff; border: 0; padding: 8px 14px; border-radius: 8px;
+    background: var(--lp-rust); color: #fff; border: 0; padding: 8px 14px; border-radius: 8px;
     cursor: pointer; font-size: 13px; font-weight: 600;
   }}
   .once-box {{
-    display: none; background: rgba(34,197,94,.12); border: 1px solid rgba(34,197,94,.45);
-    border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; font-size: 13px; color: #bbf7d0; line-height: 1.7;
+    display: none; background: rgba(61,130,93,.12); border: 1px solid rgba(61,130,93,.45);
+    border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; font-size: 13px; color: #28644b; line-height: 1.7;
   }}
   table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-  th, td {{ text-align: left; padding: 10px 8px; border-bottom: 1px solid #1d3152; white-space: nowrap; }}
-  th {{ color: #9fb4d3; font-weight: 600; }}
+  th, td {{ text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--lp-line); white-space: nowrap; }}
+  th {{ color: var(--lp-muted); font-weight: 600; }}
   .tag {{ padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }}
-  .tag.green {{ background: rgba(34,197,94,.16); color: #86efac; }}
-  .tag.red {{ background: rgba(239,68,68,.16); color: #fca5a5; }}
-  .tag.gray {{ background: rgba(148,163,184,.16); color: #cbd5e1; }}
-  .btn-sm {{ background: #1d3254; color: #dbeafe; border: 1px solid #33507d; padding: 4px 9px; border-radius: 6px; cursor: pointer; font-size: 12px; }}
-  .btn-sm.danger {{ background: #3b1d24; border-color: #7f1d1d; color: #fca5a5; }}
-  .muted {{ color: #64748b; }}
+  .tag.green {{ background: rgba(61,130,93,.16); color: #28644b; }}
+  .tag.red {{ background: rgba(192,72,53,.16); color: #992f29; }}
+  .tag.gray {{ background: rgba(148,163,184,.16); color: var(--lp-ink); }}
+  .btn-sm {{ background: var(--lp-card); color: var(--lp-ink); border: 1px solid var(--lp-line); padding: 4px 9px; border-radius: 6px; cursor: pointer; font-size: 12px; }}
+  .btn-sm.danger {{ background: #f9ece4; border-color: #e9c7bc; color: #992f29; }}
+  .muted {{ color: var(--lp-muted); }}
+  {EDITORIAL_CSS}
 </style>
 </head>
 <body>

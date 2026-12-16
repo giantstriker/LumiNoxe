@@ -95,7 +95,16 @@ services:
       # [EDITABLE, SYNC WITH FIREWALL / 可改，需与防火墙同步放行] WebRTC UDP relay port range.
       # WebRTC 中继 UDP 端口段，必须与云服务器安全组/防火墙一致。
       TURN_MIN_PORT: ${TURN_MIN_PORT:-49160}
-      TURN_MAX_PORT: ${TURN_MAX_PORT:-49200}
+      TURN_MAX_PORT: ${TURN_MAX_PORT:-49359}
+
+      # [OPTIONAL / 可选] TURNS (TLS over 443/5349) & ephemeral HMAC-SHA1 TURN REST credentials.
+      # 可选：启用 TURNS TLS 穿透域名/端口，以及临时时效 TURN 凭证密钥（留空则沿用标准静态凭证）。
+      TURNS_HOST: ${TURNS_HOST:-}
+      TURNS_PORT: ${TURNS_PORT:-443}
+      TURN_AUTH_SECRET: ${TURN_AUTH_SECRET:-}
+      TURNS_TLS_PORT: ${TURNS_TLS_PORT:-}
+      TURNS_CERT: ${TURNS_CERT:-}
+      TURNS_PKEY: ${TURNS_PKEY:-}
 
       # [EDITABLE / 可改] Run built-in coturn (`true`) or disable to use an external TURN server (`false`).
       # 是否启用内置 coturn；若改用外部独立 TURN 服务器可设为 false。

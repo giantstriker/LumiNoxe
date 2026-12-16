@@ -313,6 +313,75 @@ def _find_conflicting_pids(target_dir: Path) -> list[tuple[int, str]]:
     return found
 
 
+_LAST_INSTALL_STATE = {"had_system_service": False, "prev_elevated": False}
+
+
+def _is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _has_system_services(install_dir: Path) -> bool:
+    """Return True if LumiNoxe SYSTEM boot service or SunshineService is installed/configured."""
+    try:
+        cfg_p = install_dir / "luminoxe_client.json"
+        if cfg_p.is_file():
+            import json as _json
+            j = _json.loads(cfg_p.read_text(encoding="utf-8-sig"))
+            if bool(j.get("system_boot_service", False)) or bool(j.get("boot_service_enabled", False)):
+                return True
+    except Exception:
+        pass
+    try:
+        cp = subprocess.run(
+            ["schtasks", "/Query", "/TN", "LumiNoxeBootService"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=4,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        if cp.returncode == 0:
+            return True
+    except Exception:
+        pass
+    try:
+        cp2 = subprocess.run(
+            ["sc", "query", "SunshineService"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=4,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        if cp2.returncode == 0:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _restart_system_services() -> None:
+    """Restore SunshineService & LumiNoxeBootService after an in-place upgrade."""
+    cmd_args = "/c sc start SunshineService & schtasks /Run /TN LumiNoxeBootService"
+    try:
+        if _is_admin():
+            subprocess.run(
+                ["cmd.exe", "/c", "sc start SunshineService & schtasks /Run /TN LumiNoxeBootService"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                creationflags=CREATE_NO_WINDOW,
+            )
+        else:
+            ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", cmd_args, None, 0)
+    except Exception:
+        pass
+
+
 def _elevated_kill_pids(pids: list[int]) -> None:
     """Invoke a single elevated cmd.exe via UAC ONLY when Admin/SYSTEM-owned processes refuse non-admin termination."""
     if not pids:
@@ -345,6 +414,10 @@ def _stop_conflicting_processes(target_dir: Path) -> int:
         if stop_flg.exists():
             for _ in range(12):
                 if not _find_conflicting_pids(target_dir):
+                    try:
+                        stop_flg.unlink()
+                    except Exception:
+                        pass
                     return 1
                 time.sleep(0.25)
     except Exception:
@@ -417,6 +490,7 @@ def _stop_conflicting_processes(target_dir: Path) -> int:
     #    invoke one UAC-elevated cleanup so upgrading never hits [Errno 13] Permission denied.
     remaining = _find_conflicting_pids(target_dir)
     if remaining:
+        _LAST_INSTALL_STATE["prev_elevated"] = True
         _elevated_kill_pids([pid for pid, _ in remaining])
         for _ in range(12):
             if not _find_conflicting_pids(target_dir):
@@ -638,6 +712,8 @@ def perform_install(
             raise FileNotFoundError(STRINGS[lang]["err_payload"])
 
     install_dir = install_dir.resolve()
+    _LAST_INSTALL_STATE["had_system_service"] = _has_system_services(install_dir)
+    _LAST_INSTALL_STATE["prev_elevated"] = _is_admin()
     if on_progress:
         on_progress(2, STRINGS[lang]["st_stopping"])
     _stop_conflicting_processes(install_dir)
@@ -710,22 +786,49 @@ def perform_install(
     )
     _register_uninstaller(install_dir, total_bytes)
 
+    # Clear any stale OTA patches & service_stop.flag after a full installation
+    try:
+        ota_dir = install_dir / ".ota"
+        if ota_dir.exists():
+            shutil.rmtree(ota_dir, ignore_errors=True)
+    except Exception:
+        pass
+    try:
+        stop_flg = install_dir / ".runtime" / "logs" / "service_stop.flag"
+        if stop_flg.exists():
+            stop_flg.unlink()
+    except Exception:
+        pass
+
+    # Preserve SYSTEM boot services (SunshineService + LumiNoxeBootService) across reinstalls
+    if _LAST_INSTALL_STATE.get("had_system_service"):
+        _restart_system_services()
+
     if on_progress:
         on_progress(100, STRINGS[lang]["st_done"])
 
 
 def launch_installed_app(install_dir: Path) -> None:
     exe = install_dir / APP_EXE
-    if exe.exists():
-        DETACHED_PROCESS = 0x00000008
-        subprocess.Popen(
-            [str(exe)],
-            cwd=str(install_dir),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=DETACHED_PROCESS,
-        )
+    if not exe.exists():
+        return
+    need_admin = bool(_LAST_INSTALL_STATE.get("prev_elevated") or _LAST_INSTALL_STATE.get("had_system_service"))
+    if need_admin and not _is_admin():
+        try:
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", str(exe), "", str(install_dir), 1)
+            if int(rc) > 32:
+                return
+        except Exception:
+            pass
+    DETACHED_PROCESS = 0x00000008
+    subprocess.Popen(
+        [str(exe)],
+        cwd=str(install_dir),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=DETACHED_PROCESS,
+    )
 
 
 def run_gui() -> int:

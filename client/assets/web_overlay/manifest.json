@@ -1,7 +1,7 @@
 {
   "schema": 2,
-  "overlay_rev": 78,
-  "client_version": "1.0.3",
+  "overlay_rev": 105,
+  "client_version": "1.0.7",
   "modules": [
     {
       "id": "plugin_core",
@@ -9,8 +9,8 @@
       "scope": "all",
       "core": true,
       "order": 10,
-      "size": 83313,
-      "sha256": "6bb751d3cb3773d393fecdd6d3cfd292bfcfe3652b5c654c8a4caf6fc7fe7519"
+      "size": 110756,
+      "sha256": "45a00a903dc780585b1e742a427336b37af60f98736b6f66e1d140fc8efa45d1"
     },
     {
       "id": "qos_defaults",
@@ -18,8 +18,8 @@
       "scope": "all",
       "core": true,
       "order": 20,
-      "size": 50285,
-      "sha256": "cac1cbb88f769e8d954407bfc9d842c87b70c6087b0b5fe2a8367c54be180438"
+      "size": 134552,
+      "sha256": "b420bf84721735e0aaf611b381a9aafa05c46546a856c7f71cfdb3002e614fbf"
     },
     {
       "id": "sunshine_sync",
@@ -27,8 +27,8 @@
       "scope": "index",
       "core": false,
       "order": 30,
-      "size": 51979,
-      "sha256": "e079fbcb70d7a787e3df22bd05f7f8c9569545cb58f6f70e0fbb4e83c2e4900c"
+      "size": 97986,
+      "sha256": "080b142105f354f07204968c0358bb40442a4defa0030a898827e6bb11a483b1"
     },
     {
       "id": "stats_hud",
@@ -36,8 +36,8 @@
       "scope": "stream",
       "core": false,
       "order": 40,
-      "size": 48175,
-      "sha256": "8d59b61f9c260a5d8396eb98f834c71370be3f71265fdf8160d95644e970a526"
+      "size": 136536,
+      "sha256": "3f4d93fb8017db85e585ccd260f1f9a1197291eb3cdb0538968dafe5ad1b71fa"
     },
     {
       "id": "cursor_hide",
@@ -54,8 +54,8 @@
       "scope": "stream",
       "core": false,
       "order": 60,
-      "size": 41837,
-      "sha256": "23225c59f54a80c9ce3559c35bb695ef77b8dabfb1267a33482e46b3a5a291e0"
+      "size": 47226,
+      "sha256": "b527d43a9272684ce4ddb192d098aa07e935c72650dba3930fb5888982ad21d7"
     },
     {
       "id": "gyro_motion",
@@ -63,8 +63,8 @@
       "scope": "stream",
       "core": false,
       "order": 70,
-      "size": 87036,
-      "sha256": "a9a68e61a9437ac5d281b79544bdf84e3aee3199ce929533acda14cc62c34617"
+      "size": 87155,
+      "sha256": "326dee804534cd15e63048fb5713c3e7609fe1c282bc88dd34e83fdebb140ed5"
     },
     {
       "id": "touch_controls",
@@ -72,8 +72,8 @@
       "scope": "stream",
       "core": false,
       "order": 80,
-      "size": 185730,
-      "sha256": "280d4d57095a4cc01ff1f5ea75efd3ca19a94ac41e48988417289ab11ac20a59"
+      "size": 185332,
+      "sha256": "a2752f53b702559c304f795aa7ea522987b99750ae26fb85bffd51d38fcb4948"
     }
   ]
 }

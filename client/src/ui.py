@@ -346,6 +346,7 @@ class LumiNoxeClientApp(tk.Tk):
         self._btn_upd.pack(side="left", padx=4, pady=9)
 
         ttk.Button(bar, text=self._t("btn_save"), command=self._on_save).pack(side="left", padx=4, pady=9)
+        ttk.Button(bar, text="🩺 网络穿透诊断", command=self._open_net_diag_dialog).pack(side="left", padx=4, pady=9)
         ttk.Button(bar, text=self._t("btn_quit"), command=self._quit_app).pack(side="right", padx=(4, 12), pady=9)
         tk.Label(bar, text=self._t("lbl_cfg_file", name=config_file_path().name), bg="#e8edf5", fg="#475569", font=("Microsoft YaHei UI", 8)).pack(side="right", padx=6)
 
@@ -1158,6 +1159,137 @@ class LumiNoxeClientApp(tk.Tk):
         cfg = self._read_from_ui()
         self._nb.select(self._t_log)
         self._run_bg(self._t("busy_pair"), lambda: auto_pair(cfg, self._log, web_mgr=self._web_mgr))
+
+    def _open_net_diag_dialog(self) -> None:
+        """Windows Desktop NAT 0-7 Penetration Diagnostics Panel (clean-room fastp2p-inspired layout)."""
+        from .net_traversal import probe_network_profile
+
+        win = tk.Toplevel(self)
+        win.title("LumiNoxe · 网络穿透诊断 (NAT 0~7)")
+        win.geometry("460x470")
+        win.resizable(False, False)
+        win.configure(bg="#0f172a")
+        win.transient(self)
+
+        hdr = tk.Label(
+            win,
+            text="🩺 LumiNoxe · 网络穿透诊断",
+            bg="#0f172a",
+            fg="#e2e8f0",
+            font=("Microsoft YaHei UI", 12, "bold"),
+            anchor="w",
+        )
+        hdr.pack(fill="x", padx=16, pady=(14, 6))
+
+        frame = tk.Frame(win, bg="#1e293b", bd=1, relief="solid")
+        frame.pack(fill="both", expand=True, padx=16, pady=6)
+
+        row_specs = [
+            ("ipv4_addr_type", "IPv4 地址类型"),
+            ("ipv6_status", "IPv6 公网地址"),
+            ("nat_label", "UDP NAT 等级"),
+            ("mapping_behavior", "UDP 映射行为"),
+            ("filtering_behavior", "UDP 过滤行为"),
+            ("port_alloc", "端口分配 / 步长"),
+            ("upnp", "UPnP IGD"),
+            ("natpmp", "NAT-PMP"),
+            ("pcp", "PCP (RFC 6887)"),
+            ("map_verify", "公网映射验证"),
+            ("v6_verify", "IPv6 UDP/STUN 验证"),
+            ("recommendation", "推荐连接方式"),
+        ]
+        val_vars: dict[str, tk.StringVar] = {}
+        val_lbls: dict[str, tk.Label] = {}
+        for idx, (k, label_txt) in enumerate(row_specs):
+            row_f = tk.Frame(frame, bg="#1e293b")
+            row_f.pack(fill="x", padx=12, pady=3)
+            tk.Label(
+                row_f,
+                text=label_txt,
+                bg="#1e293b",
+                fg="#94a3b8",
+                font=("Microsoft YaHei UI", 9),
+                width=18,
+                anchor="w",
+            ).pack(side="left")
+            v = tk.StringVar(value="检测中…")
+            lbl = tk.Label(
+                row_f,
+                textvariable=v,
+                bg="#1e293b",
+                fg="#f8fafc",
+                font=("Microsoft YaHei UI", 9, "bold"),
+                anchor="e",
+            )
+            lbl.pack(side="right", fill="x", expand=True)
+            val_vars[k] = v
+            val_lbls[k] = lbl
+
+        status_var = tk.StringVar(value="")
+        tk.Label(win, textvariable=status_var, bg="#0f172a", fg="#7dd3fc", font=("Microsoft YaHei UI", 8.5)).pack(fill="x", padx=16, pady=(4, 2))
+
+        btn_bar = tk.Frame(win, bg="#0f172a")
+        btn_bar.pack(fill="x", padx=16, pady=(4, 12))
+
+        def _render(prof: dict) -> None:
+            if not win.winfo_exists():
+                return
+            addr_map = {"public": "公网 IPv4", "cgnat": "CGNAT (共享公网)", "private_double_nat": "双层 NAT", "private_nat": "私网 NAT", "unknown": "未知"}
+            mb_map = {"direct_public": "无 NAT 直通", "endpoint_independent": "端点无关 (稳定)", "address_or_port_dependent": "目标相关 (变化)", "udp_blocked": "UDP 受阻", "unknown": "未知"}
+            fb_map = {"endpoint_independent": "全放行 (EIF)", "address_dependent": "地址受限 (ADF)", "address_and_port_dependent": "端口受限 (APDF)", "blocked": "阻断", "unknown": "未知"}
+            al_map = {"preserving": "保端口", "stable_mapped": "固定映射", "sequential": f"顺序步长 ({prof.get('port_stride', 0):+d})", "pba_block": f"PBA 端口块 (Δ{prof.get('port_stride', 0)})", "random": "随机端口", "multi_egress": "多出口 IP", "unknown": "--"}
+            rec_map = {"prefer_ipv6": "IPv6 P2P 直连", "direct_ipv4": "公网 IPv4 直连", "port_mapped_ipv4": "映射端口 IPv4 直连", "standard_ice": "标准 ICE 直连", "helper_punch_or_ipv6": "同局域网协同暴力打洞 / IPv6", "turn_likely": "TURN / WSS 兜底"}
+            pm = prof.get("port_mapping") if isinstance(prof.get("port_mapping"), dict) else {}
+            proto = str(pm.get("protocol") or "none").lower()
+
+            val_vars["ipv4_addr_type"].set(addr_map.get(str(prof.get("ipv4_addr_type") or "unknown"), "--") + (" (多出口)" if prof.get("multi_egress") else ""))
+            val_vars["ipv6_status"].set("可用" if prof.get("has_ipv6") else "不可用")
+            val_vars["nat_label"].set(str(prof.get("nat_label") or prof.get("nat_type") or "未知"))
+            val_vars["mapping_behavior"].set(mb_map.get(str(prof.get("mapping_behavior") or "unknown"), "--"))
+            val_vars["filtering_behavior"].set(fb_map.get(str(prof.get("filtering_behavior") or "unknown"), "未知"))
+            val_vars["port_alloc"].set(al_map.get(str(prof.get("port_allocation") or "unknown"), "--"))
+            val_vars["upnp"].set("支持 (已激活)" if (pm.get("upnp_supported") or proto == "upnp") else "不支持 / 未开启")
+            val_vars["natpmp"].set("支持 (已激活)" if (pm.get("natpmp_supported") or proto == "nat-pmp") else "不支持")
+            val_vars["pcp"].set("支持 (已激活)" if (pm.get("pcp_supported") or proto == "pcp") else "不支持")
+            val_vars["map_verify"].set("成功" if pm.get("mapping_verified") else ("内网映射 (双层NAT)" if pm.get("active") else "未映射"))
+            val_vars["v6_verify"].set("成功 (STUN 双向验证)" if prof.get("ipv6_stun_ok") else ("路由可达" if prof.get("ipv6_udp_ok") else "失败 / 无 IPv6"))
+            val_vars["recommendation"].set(rec_map.get(str(prof.get("recommendation") or ""), "--"))
+
+            val_lbls["ipv6_status"].configure(fg="#4ade80" if prof.get("has_ipv6") else "#f87171")
+            val_lbls["map_verify"].configure(fg="#4ade80" if pm.get("mapping_verified") else "#fbbf24")
+            val_lbls["v6_verify"].configure(fg="#4ade80" if prof.get("ipv6_udp_ok") else "#f87171")
+            val_lbls["recommendation"].configure(fg="#38bdf8")
+
+        def _reprobe() -> None:
+            btn_re.configure(state="disabled")
+            status_var.set("正在执行多 STUN NAT 0~7 行为检测与端口映射验证…")
+
+            def _bg() -> None:
+                try:
+                    tun = getattr(self, "_tunnel", None)
+                    pm_info = tun._port_mapper.map_ports() if (tun and getattr(tun, "_port_mapper", None)) else None
+                    t_host = str((getattr(tun, "last_welcome", None) or {}).get("turn_host") or "")
+                    t_port = int((getattr(tun, "last_welcome", None) or {}).get("turn_port") or 43478)
+                    prof = probe_network_profile(t_host, t_port, pm_info)
+                    if tun is not None:
+                        tun.last_net_profile = prof
+                    self.after(0, lambda p=prof: (_render(p), status_var.set("✅ 检测完成"), btn_re.configure(state="normal") if win.winfo_exists() else None))
+                except Exception as exc:
+                    self.after(0, lambda e=str(exc): (status_var.set(f"⚠ 检测失败: {e}"), btn_re.configure(state="normal") if win.winfo_exists() else None))
+
+            threading.Thread(target=_bg, daemon=True).start()
+
+        btn_re = ttk.Button(btn_bar, text="🔄 重新检测", command=_reprobe)
+        btn_re.pack(side="left")
+        ttk.Button(btn_bar, text="关闭", command=win.destroy).pack(side="right")
+
+        tun_now = getattr(self, "_tunnel", None)
+        cached = getattr(tun_now, "last_net_profile", None) if tun_now else None
+        if isinstance(cached, dict) and cached.get("nat_label"):
+            _render(cached)
+            status_var.set("已展示最近一次 NetCheck 诊断结果，可点击「重新检测」刷新")
+        else:
+            _reprobe()
 
 
 def launch_gui(start_in_background: bool = False) -> None:

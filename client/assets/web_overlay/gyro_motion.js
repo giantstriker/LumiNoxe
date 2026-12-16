@@ -91,7 +91,7 @@
       calibrating: "正在校准，请放平静置…",
       cal_done: "校准完成",
       cal_reset: "重置校准",
-      http_warn: "当前为非 HTTPS 页面，浏览器已屏蔽手机陀螺仪。请改用 HTTPS 远程网址串流（同局域网可走帧数模式 P2P 直连）。",
+      http_warn: "当前为非 HTTPS 页面，浏览器已屏蔽手机陀螺仪。请改用 HTTPS 远程网址串流（同局域网可走帧速模式 P2P 直连）。",
       no_sensor: "当前设备未检测到陀螺仪数据，请确认在手机浏览器中打开并授予运动传感器权限。",
       perm_denied: "运动传感器权限被拒绝，请在浏览器/系统设置中允许访问。",
       waiting_stream: "等待串流控制通道就绪…",
@@ -1029,6 +1029,9 @@
       if (dx !== 0 || dy !== 0) {
         mouseRemX -= dx;
         mouseRemY -= dy;
+        if (cs && cs.mouseState && "x" in cs.mouseState) {
+          cs.mouseState = { moveX: 0, moveY: 0 };
+        }
         sendPacket(cs, new bridge.Ko.MouseMoveRelative({ deltaX: dx, deltaY: dy }), "mouse");
       }
     } else if (rc.ctrlOutput === "rstick" || rc.ctrlOutput === "lstick") {

@@ -46,19 +46,28 @@ def main() -> int:
             print(f"[ERROR] Missing package: {pkg}")
             return 1
 
-    # Step 1: Build --onedir LumiNoxeClient
+    # Step 1: Build --onedir LumiNoxeClient (with temporary assets/ota_seed/src/*.py so installed clients can export peer OTA)
     if ONEDIR_DIST.exists():
         shutil.rmtree(ONEDIR_DIST, ignore_errors=True)
-    run_step(
-        [
-            sys.executable, "-m", "PyInstaller",
-            "--noconfirm",
-            "--distpath", str(ONEDIR_DIST),
-            "--workpath", str(BUILD_DIR / "work_client"),
-            str(CLIENT_DIR / "LumiNoxeClient.spec"),
-        ],
-        "Step 1/4: Building --onedir LumiNoxeClient",
-    )
+    ota_seed_dir = CLIENT_DIR / "assets" / "ota_seed"
+    if ota_seed_dir.exists():
+        shutil.rmtree(ota_seed_dir, ignore_errors=True)
+    (ota_seed_dir / "src").mkdir(parents=True, exist_ok=True)
+    for pyf in sorted((CLIENT_DIR / "src").glob("*.py")):
+        shutil.copy2(pyf, ota_seed_dir / "src" / pyf.name)
+    try:
+        run_step(
+            [
+                sys.executable, "-m", "PyInstaller",
+                "--noconfirm",
+                "--distpath", str(ONEDIR_DIST),
+                "--workpath", str(BUILD_DIR / "work_client"),
+                str(CLIENT_DIR / "LumiNoxeClient.spec"),
+            ],
+            "Step 1/4: Building --onedir LumiNoxeClient",
+        )
+    finally:
+        shutil.rmtree(ota_seed_dir, ignore_errors=True)
 
     # Step 2: Pre-extract Sunshine & moonlight-web into .runtime/ so installed client launches instantly
     print("\n==> Step 2/4: Pre-extracting portable Sunshine & moonlight-web into .runtime/")

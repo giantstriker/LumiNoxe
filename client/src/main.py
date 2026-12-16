@@ -195,16 +195,22 @@ def run_self_test(out_file: str | None = None) -> int:
         lines.append(s)
         print(s)
 
+    from . import __version__ as _cli_ver
+    from . import net_traversal as _nt  # noqa: F401
+    from . import ota_updater as _ota
+    from . import tunnel as _tun  # noqa: F401
+
     pkgs = check_bundled_packages()
-    emit("=== LumiNoxeClient v3.0 Self-Test ===")
-    emit(f"frozen: {getattr(sys, 'frozen', False)}  admin: {is_admin()}")
+    emit(f"=== LumiNoxeClient v{_cli_ver} (ota_r{_ota.OTA_PATCH_REV}) Self-Test ===")
+    emit(f"frozen: {getattr(sys, 'frozen', False)}  admin: {is_admin()}  ota_dir: {os.environ.get('LUMINOXE_OTA_DIR', '') or 'builtin'}")
     emit(f"config_path: {config_file_path()}")
     emit(f"default_install_dir: {ClientConfig().install_dir}")
     all_ok = True
+    is_ota_probe = "--ota-probe-dir" in sys.argv
     for name, (ok, path) in pkgs.items():
         mb = (path.stat().st_size / (1024 * 1024)) if ok else 0
         emit(f"  package {name}: {'OK' if ok else 'MISSING'} ({mb:.1f} MB) -> {path.name}")
-        if not ok:
+        if not ok and not is_ota_probe:
             all_ok = False
 
     import aiohttp  # noqa: F401
@@ -280,6 +286,10 @@ def _run_privileged_service_cli(action: str) -> int:
 
 
 def main() -> None:
+    if "--ota-restarted" in sys.argv:
+        import time as _time
+        _time.sleep(0.8)
+
     if "--service" in sys.argv:
         from .service_runner import run_system_service
 

@@ -413,8 +413,30 @@
     }
   }
 
+  // Inject HTML5-game-grade IME/selection guard styles (keeps Chromium TSF strictly in TEXT_INPUT_TYPE_NONE)
+  function ensureImeGuardStyle() {
+    if (document.getElementById("lp-gm-ime-style")) return;
+    var st = document.createElement("style");
+    st.id = "lp-gm-ime-style";
+    st.textContent =
+      "body.lp-game-mode, body.lp-game-mode #input, body.lp-game-mode #root, body.lp-game-mode canvas, body.lp-game-mode video {" +
+      "  ime-mode: disabled !important;" +
+      "  -webkit-user-modify: read-only !important;" +
+      "  user-select: none !important;" +
+      "  -webkit-user-select: none !important;" +
+      "}" +
+      "body.lp-game-mode textarea.hiddeninput, body.lp-game-mode input.hiddeninput {" +
+      "  display: none !important;" +
+      "  visibility: hidden !important;" +
+      "  pointer-events: none !important;" +
+      "}";
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  function noopFocus() {}
+
   // Lock or unlock Moonlight Web's hidden <textarea class="hiddeninput"> so Chromium keeps
-  // Windows TSF in TEXT_INPUT_TYPE_NONE (just like 4399 HTML5 <canvas> games!)
+  // Windows TSF in TEXT_INPUT_TYPE_NONE (just like 4399 / Poki / Unity WebGL HTML5 <canvas> games!)
   function syncHiddenTextboxes(lock) {
     try {
       var list = document.querySelectorAll("textarea.hiddeninput, input.hiddeninput");
@@ -424,11 +446,25 @@
           el.disabled = true;
           el.readOnly = true;
           el.tabIndex = -1;
+          el.setAttribute("inputmode", "none");
+          el.setAttribute("aria-hidden", "true");
+          el.style.display = "none";
+          if (!el.__lpOrigFocus) {
+            el.__lpOrigFocus = el.focus;
+          }
+          try { el.focus = noopFocus; } catch (_fe) {}
           if (document.activeElement === el && typeof el.blur === "function") el.blur();
         } else {
           el.disabled = false;
           el.readOnly = false;
           el.removeAttribute("tabindex");
+          el.removeAttribute("inputmode");
+          el.removeAttribute("aria-hidden");
+          el.style.display = "";
+          if (el.__lpOrigFocus) {
+            try { el.focus = el.__lpOrigFocus; } catch (_fe2) {}
+            delete el.__lpOrigFocus;
+          }
         }
       }
     } catch (_e) {}
@@ -437,11 +473,22 @@
   function focusRawInput() {
     var inp = document.getElementById("input");
     if (!inp) return;
+    if (inp.tabIndex !== 0) inp.tabIndex = 0;
     inp.setAttribute("inputmode", "none");
     inp.setAttribute("autocomplete", "off");
     inp.setAttribute("autocorrect", "off");
     inp.setAttribute("spellcheck", "false");
-    inp.setAttribute("contenteditable", "false");
+    inp.removeAttribute("contenteditable");
+    try {
+      // If running inside our same-origin fullscreen host iframe, drop any stray focus in parent index.html
+      if (window.top && window.top !== window && window.top.document && window.top.location.origin === location.origin) {
+        var topAe = window.top.document.activeElement;
+        if (topAe && topAe.tagName !== "IFRAME" && typeof topAe.blur === "function") {
+          topAe.blur();
+        }
+        window.focus();
+      }
+    } catch (_tf) {}
     try {
       var ae = document.activeElement;
       if (ae && ae !== inp && !isOwnOverlayEditable(ae) && typeof ae.blur === "function") {
@@ -658,7 +705,7 @@
       heartbeatTimer = null;
     }
     if (gameModeOn) {
-      focusRawInput();
+      if (!isAnyUiOpenForLockGuard()) focusRawInput();
       var vis = document.visibilityState === "visible";
       var foc = vis && (typeof document.hasFocus !== "function" || document.hasFocus());
       postGameModeSignal(ctx, vis, foc, false);
@@ -682,6 +729,13 @@
       }
     } else {
       exitNativePointerLock();
+      try {
+        var brOff = window.__LP_STREAM_BRIDGE__;
+        var csOff = brOff && brOff.input && brOff.input.controlStream;
+        if (csOff && csOff.mouseState && "x" in csOff.mouseState) {
+          csOff.mouseState = { moveX: 0, moveY: 0 };
+        }
+      } catch (_co) {}
       postGameModeSignal(ctx, false, false, false);
       syncKeyboardLock(false);
       if (showNotice) ctx.ui.toast(T.off_toast, { durationMs: 10000 });
@@ -713,20 +767,49 @@
     activeCtx = ctx;
     gameModeOn = loadPref();
 
+    ensureImeGuardStyle();
+
+    // HTML5-game-grade key guard: preventDefault() on Shift (sprint!), modifiers, letters, digits,
+    // punctuation, arrows, Space/Tab/F1-F10 during Game Mode so Chromium treats every key as raw
+    // game input and NEVER wakes or toggles the local OS IME (Shift En/CN switch, composition box).
+    // Note: does NOT stopImmediatePropagation() so stream.js still forwards physical e.code to Sunshine!
     var IME_PREVENT_CODES = {
-      Space: 1, Tab: 1, AltLeft: 1, AltRight: 1, Convert: 1, NonConvert: 1,
-      KanaMode: 1, Lang1: 1, Lang2: 1,
+      ShiftLeft: 1, ShiftRight: 1, ControlLeft: 1, ControlRight: 1, AltLeft: 1, AltRight: 1,
+      CapsLock: 1, Space: 1, Tab: 1, Enter: 1, Backspace: 1,
+      Convert: 1, NonConvert: 1, KanaMode: 1, Lang1: 1, Lang2: 1,
+      Backquote: 1, Minus: 1, Equal: 1, BracketLeft: 1, BracketRight: 1, Backslash: 1,
+      Semicolon: 1, Quote: 1, Comma: 1, Period: 1, Slash: 1, IntlBackslash: 1,
+      ArrowUp: 1, ArrowDown: 1, ArrowLeft: 1, ArrowRight: 1,
       F1: 1, F2: 1, F3: 1, F4: 1, F5: 1, F6: 1, F7: 1, F8: 1, F9: 1, F10: 1,
     };
+    function isRawGameKeyCode(code) {
+      if (!code) return false;
+      if (IME_PREVENT_CODES[code]) return true;
+      return /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9])$/.test(code);
+    }
 
     var blockImeEvent = function (e) {
-      if (!gameModeOn || isOwnOverlayEditable(e.target)) return;
+      if (!gameModeOn || isOwnOverlayEditable(e.target) || isAnyUiOpenForLockGuard()) return;
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("#sidebar-root, [data-lp-popup='1'], #modal-overlay")) {
+        return;
+      }
       e.preventDefault();
       e.stopImmediatePropagation();
       syncHiddenTextboxes(true);
       focusRawInput();
     };
+    var onFocusIn = function (e) {
+      if (!gameModeOn || isAnyUiOpenForLockGuard()) return;
+      var t = e && e.target;
+      if (!t || t.id === "input" || isOwnOverlayEditable(t)) return;
+      if (typeof t.closest === "function" && t.closest("#sidebar-root, [data-lp-popup='1'], #modal-overlay")) return;
+      syncHiddenTextboxes(true);
+      try { if (typeof t.blur === "function") t.blur(); } catch (_be) {}
+      focusRawInput();
+    };
     var onKey = function (e) {
+      // Never interfere with dedicated F11 fullscreen shortcut
+      if (e.code === "F11" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) return;
       // Ctrl+Alt+L hotkey: toggle unified Game Mode (3D infinite turning + disable IME)
       if (e.type === "keydown" && !e.repeat && e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && e.code === "KeyL") {
         if (hasFinePointerOrDesktop(ctx)) {
@@ -734,30 +817,33 @@
           e.stopImmediatePropagation();
           gameModeOn = !gameModeOn;
           savePref(gameModeOn);
-          applyState(ctx, true);
           ctx.ui.closeSidebar();
+          applyState(ctx, true);
           if (gameModeOn) {
+            focusRawInput();
             requestNativePointerLock({ showToast: false });
           }
         }
         return;
       }
       if (!gameModeOn || isOwnOverlayEditable(e.target)) return;
-      if (document.body && (document.body.classList.contains("lp-edit-mode") || document.body.classList.contains("lp-ui-cursor-open"))) {
+      if (isAnyUiOpenForLockGuard()) {
         return;
       }
       var ae = document.activeElement;
-      if (ae && ae.id !== "input" && !isOwnOverlayEditable(ae)) {
-        var tag = (ae.tagName || "").toUpperCase();
-        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON" || tag === "SELECT") {
+      if (!ae || ae.id !== "input") {
+        if (!isOwnOverlayEditable(ae)) {
+          syncHiddenTextboxes(true);
           focusRawInput();
         }
       }
+      // Leave Escape untouched so plugin_core.js long-press Esc & short Esc work identically
+      if (e.code === "Escape") return;
       if (
         e.key === "Process" ||
         e.keyCode === 229 ||
         e.isComposing ||
-        IME_PREVENT_CODES[e.code] ||
+        isRawGameKeyCode(e.code) ||
         (e.ctrlKey && (e.code === "Space" || e.code === "KeyW" || e.code === "KeyR" || e.code === "KeyT")) ||
         (e.shiftKey && e.code === "Space")
       ) {
@@ -767,7 +853,7 @@
     var onFocus = function () {
       if (!gameModeOn) return;
       syncHiddenTextboxes(true);
-      focusRawInput();
+      if (!isAnyUiOpenForLockGuard()) focusRawInput();
       postGameModeSignal(ctx, true, true, false);
     };
     var onBlur = function () {
@@ -779,13 +865,17 @@
       var vis = document.visibilityState === "visible";
       if (vis) {
         syncHiddenTextboxes(true);
-        focusRawInput();
+        if (!isAnyUiOpenForLockGuard()) focusRawInput();
       }
       postGameModeSignal(ctx, vis, vis && (typeof document.hasFocus !== "function" || document.hasFocus()), false);
     };
     var onFs = function () {
       if (gameModeOn || document.pointerLockElement) {
         syncKeyboardLock(true);
+      }
+      if (gameModeOn && !isAnyUiOpenForLockGuard()) {
+        syncHiddenTextboxes(true);
+        focusRawInput();
       }
     };
     var onExit = function () {
@@ -807,6 +897,10 @@
         lastLockError = "";
         enforceBridgeRelativeMode();
         syncKeyboardLock(true);
+        if (gameModeOn) {
+          syncHiddenTextboxes(true);
+          focusRawInput();
+        }
         if (lockToastPending) {
           lockToastPending = false;
           var T = I18N[ctx.lang] || I18N.en;
@@ -863,13 +957,18 @@
       requestNativePointerLock({ showToast: false });
     };
 
-    var onUiCursorState = function () {
+    var onUiCursorState = function (info) {
+      if (gameModeOn && !(info && info.uiOpen) && !isAnyUiOpenForLockGuard()) {
+        syncHiddenTextboxes(true);
+        focusRawInput();
+      }
       syncRelockHint(ctx);
       syncMouseFeelUi(ctx.lang);
     };
 
     boundHandlers = {
       blockImeEvent: blockImeEvent,
+      onFocusIn: onFocusIn,
       onKey: onKey,
       onFocus: onFocus,
       onBlur: onBlur,
@@ -882,9 +981,11 @@
       onCanvasClick: onCanvasClick,
       onUiCursorState: onUiCursorState,
     };
-    ["compositionstart", "compositionupdate", "compositionend", "beforeinput", "textInput"].forEach(function (ev) {
+    ["keypress", "input", "compositionstart", "compositionupdate", "compositionend", "beforeinput", "textInput"].forEach(function (ev) {
       window.addEventListener(ev, blockImeEvent, true);
+      document.addEventListener(ev, blockImeEvent, true);
     });
+    document.addEventListener("focusin", onFocusIn, true);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keyup", onKey, true);
     window.addEventListener("mousedown", onCanvasMouseDown, true);
@@ -933,13 +1034,21 @@
       onClick: function () {
         gameModeOn = !gameModeOn;
         savePref(gameModeOn);
+        // Close sidebar FIRST so applyState() & focusRawInput() immediately drop button focus
+        // and lock Chromium TSF to TEXT_INPUT_TYPE_NONE before the first Shift/WASD keypress!
+        ctx.ui.closeSidebar();
         applyState(ctx, true);
         if (gameModeOn) {
+          syncHiddenTextboxes(true);
+          focusRawInput();
           // Immediately engage Pointer Lock (3D infinite turning) within the sidebar click's user gesture
-          ctx.ui.closeSidebar();
           requestNativePointerLock({ showToast: false });
-        } else {
-          ctx.ui.closeSidebar();
+          requestAnimationFrame(function () {
+            if (gameModeOn && !isAnyUiOpenForLockGuard()) {
+              syncHiddenTextboxes(true);
+              focusRawInput();
+            }
+          });
         }
       },
     });
@@ -956,9 +1065,11 @@
       hiddenInputObserver = null;
     }
     if (boundHandlers) {
-      ["compositionstart", "compositionupdate", "compositionend", "beforeinput", "textInput"].forEach(function (ev) {
+      ["keypress", "input", "compositionstart", "compositionupdate", "compositionend", "beforeinput", "textInput"].forEach(function (ev) {
         window.removeEventListener(ev, boundHandlers.blockImeEvent, true);
+        document.removeEventListener(ev, boundHandlers.blockImeEvent, true);
       });
+      document.removeEventListener("focusin", boundHandlers.onFocusIn, true);
       window.removeEventListener("keydown", boundHandlers.onKey, true);
       window.removeEventListener("keyup", boundHandlers.onKey, true);
       window.removeEventListener("mousedown", boundHandlers.onCanvasMouseDown, true);
@@ -980,6 +1091,8 @@
     }
     var mfBox = document.getElementById("lp-mouse-feel-box");
     if (mfBox && mfBox.parentNode) mfBox.parentNode.removeChild(mfBox);
+    var imeSt = document.getElementById("lp-gm-ime-style");
+    if (imeSt && imeSt.parentNode) imeSt.parentNode.removeChild(imeSt);
     activeCtx = null;
   }
 

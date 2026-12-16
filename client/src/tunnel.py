@@ -24,6 +24,25 @@ from aiohttp import WSMsgType, web
 
 from . import __version__
 from .config_store import app_base_dir
+from .net_traversal import (
+    AggressiveP2PManager,
+    DEFAULT_WEBRTC_PORT_MAX,
+    DEFAULT_WEBRTC_PORT_MIN,
+    IPv6UdpBridgeManager,
+    P2PProbeResponder,
+    PortMapper,
+    compute_network_fingerprint,
+    parse_browser_cands_header,
+    probe_network_profile,
+)
+from .ota_updater import (
+    OTA_SCHEMA,
+    confirm_ota_healthy,
+    export_client_ota_bundle,
+    get_effective_ota_rev,
+    restart_client_preserving_elevation,
+    stage_and_activate_ota_bundle,
+)
 from .overlay_bundle import (
     PLUGIN_SCHEMA,
     apply_overlay_bundle,
@@ -52,11 +71,19 @@ def unpack_frame(data: bytes) -> tuple[int, str, bytes]:
 
 
 def detect_lan_ipv4() -> str:
-    """Return the host's primary private LAN IPv4 (e.g. 192.168.x.x / 10.x.x.x / 172.16-31.x.x), never 127.0.0.x."""
+    """Return the host's primary physical RFC1918 LAN IPv4 (skips Clash/Sing-box 198.18.x.x & 100.64.x.x TUNs)."""
+    tun_bench = ipaddress.ip_network("198.18.0.0/15")
+    cgnat_net = ipaddress.ip_network("100.64.0.0/10")
+    rfc_192 = ipaddress.ip_network("192.168.0.0/16")
+    rfc_10 = ipaddress.ip_network("10.0.0.0/8")
+    rfc_172 = ipaddress.ip_network("172.16.0.0/12")
+
     def _is_valid_lan(ip_str: str) -> bool:
         try:
             addr = ipaddress.IPv4Address(ip_str)
-            return addr.is_private and not addr.is_loopback and not addr.is_link_local and not addr.is_unspecified
+            if addr in tun_bench or addr in cgnat_net or addr.is_loopback or addr.is_link_local or addr.is_unspecified:
+                return False
+            return (addr in rfc_192) or (addr in rfc_10) or (addr in rfc_172)
         except Exception:
             return False
 
@@ -589,6 +616,8 @@ class EmbeddedTunnelClient:
         insecure_tls: bool = False,
         disable_system_proxy: bool = True,
         static_dir: Optional[Path] = None,
+        base_dir: Optional[Path] = None,
+        ota_auto_restart: bool = True,
         node_id: str = "",
         log: Optional[Callable[[str], None]] = None,
         on_status: Optional[Callable[[bool, str], None]] = None,
@@ -603,12 +632,33 @@ class EmbeddedTunnelClient:
         self.sunshine_pass = sunshine_pass
         self.insecure_tls = insecure_tls
         self.disable_system_proxy = disable_system_proxy
-        self._static_dir = Path(static_dir) if static_dir is not None else resolve_moonlight_static_dir(app_base_dir())
+        self._base_dir = Path(base_dir) if base_dir is not None else app_base_dir()
+        self._ota_auto_restart = bool(ota_auto_restart)
+        self._static_dir = Path(static_dir) if static_dir is not None else resolve_moonlight_static_dir(self._base_dir)
         self._node_id = str(node_id or "").strip()
         self._self_guard_secret = secrets.token_hex(24)
         self._ime_locker = _WinImeLocker()
         self._log = log or (lambda _m: None)
         self._on_status = on_status or (lambda _ok, _d: None)
+        self._port_mapper = PortMapper(
+            port_min=DEFAULT_WEBRTC_PORT_MIN,
+            port_max=DEFAULT_WEBRTC_PORT_MAX,
+            log_cb=self._log,
+        )
+        self._v6_bridge = IPv6UdpBridgeManager(
+            port_mapper=self._port_mapper,
+            log_cb=self._log,
+        )
+        self._p2p_probe = P2PProbeResponder(
+            port_mapper=self._port_mapper,
+            log_cb=self._log,
+        )
+        self._aggr_p2p = AggressiveP2PManager(
+            port_mapper=self._port_mapper,
+            log_cb=self._log,
+        )
+        self.last_net_profile: dict[str, Any] = {}
+        self._last_net_fp: str = ""
 
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -745,6 +795,8 @@ class EmbeddedTunnelClient:
                                     "client_version": __version__,
                                     "overlay_rev": get_installed_overlay_rev(self._static_dir),
                                     "plugin_schema": PLUGIN_SCHEMA,
+                                    "ota_rev": get_effective_ota_rev(self._base_dir),
+                                    "ota_schema": OTA_SCHEMA,
                                 },
                                 ensure_ascii=False,
                             )
@@ -766,20 +818,62 @@ class EmbeddedTunnelClient:
                         backoff = 2.0
                         self._set_status(True, f"已连接 ({nid})")
                         self._log(f"内置 WSS 隧道已连接服务端: 节点={nid} ({ws_url})")
+                        try:
+                            confirm_ota_healthy(self._base_dir, log=self._log)
+                        except Exception:
+                            pass
 
-                        async def _probe_and_report_nat() -> None:
+                        async def _probe_and_report_nat(changed: bool = False) -> None:
                             try:
-                                nat = await asyncio.to_thread(detect_nat_type)
-                                has_v6 = await asyncio.to_thread(detect_has_global_ipv6)
+                                pm_status = await asyncio.to_thread(self._port_mapper.map_ports)
+                                t_host = str(welcome.get("turn_host") or "").strip()
+                                t_port = int(welcome.get("turn_port") or 43478)
+                                profile = await asyncio.to_thread(
+                                    probe_network_profile, t_host, t_port, pm_status
+                                )
+                                self.last_net_profile = profile
+                                self._last_net_fp = str(profile.get("net_fingerprint") or "")
+                                tag = "网络变更重检" if changed else "网络诊断"
+                                self._log(
+                                    f"[{tag}] {profile.get('nat_label') or profile.get('nat_type')}, "
+                                    f"分配={profile.get('port_allocation', 'unknown')}(步长={profile.get('port_stride', 0)}), "
+                                    f"IPv6={profile.get('has_ipv6')}(UDP={profile.get('ipv6_udp_ok')}), "
+                                    f"CGNAT={profile.get('possible_cgnat')}, "
+                                    f"映射={(profile.get('port_mapping') or {}).get('protocol', 'none')}"
+                                    f"(验证={(profile.get('port_mapping') or {}).get('mapping_verified', False)}), "
+                                    f"建议={profile.get('recommendation')}"
+                                )
                                 if not ws.closed:
                                     await ws.send_str(
-                                        json.dumps({"type": "nat_report", "nat_type": nat, "has_ipv6": has_v6})
+                                        json.dumps({"type": "nat_report", "changed": changed, **profile}, ensure_ascii=False)
                                     )
                             except Exception:
                                 pass
 
+                        async def _renew_port_map_loop() -> None:
+                            ticks = 0
+                            while not ws.closed and not self._stop_evt.is_set():
+                                await asyncio.sleep(20)
+                                if ws.closed or self._stop_evt.is_set():
+                                    break
+                                ticks += 1
+                                try:
+                                    fp = await asyncio.to_thread(compute_network_fingerprint)
+                                    if self._last_net_fp and fp and fp != self._last_net_fp:
+                                        self._log("[网络监听] 检测到本机网卡/网关/IPv6 前缀变化，立即重新映射并上报 NetCheck")
+                                        await _probe_and_report_nat(changed=True)
+                                        continue
+                                    if ticks % 30 == 0:
+                                        await asyncio.to_thread(self._port_mapper.renew_if_due)
+                                except Exception:
+                                    pass
+
                         asyncio.create_task(_probe_and_report_nat())
-                        await self._serve_tunnel(ws, local_session)
+                        renew_task = asyncio.create_task(_renew_port_map_loop())
+                        try:
+                            await self._serve_tunnel(ws, local_session)
+                        finally:
+                            renew_task.cancel()
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:
@@ -799,6 +893,22 @@ class EmbeddedTunnelClient:
             except Exception:
                 pass
             self._ime_locker.set_enabled(False)
+            try:
+                self._v6_bridge.close_all()
+            except Exception:
+                pass
+            try:
+                self._p2p_probe.close_all()
+            except Exception:
+                pass
+            try:
+                self._aggr_p2p.close_all()
+            except Exception:
+                pass
+            try:
+                await asyncio.to_thread(self._port_mapper.release_all)
+            except Exception:
+                pass
             self._set_status(False, "已停止")
             if lan_runner is not None:
                 try:
@@ -966,6 +1076,7 @@ class EmbeddedTunnelClient:
                 if isinstance(adapters, list) and adapters and isinstance(adapters[0], dict):
                     gpu_name = str(adapters[0].get("name") or "")
 
+            sun_max_kbps = _parse_int(cfg.get("max_bitrate"), 0)
             return web.json_response(
                 {
                     "ok": True,
@@ -976,8 +1087,16 @@ class EmbeddedTunnelClient:
                     "active_encoder": str(cfg.get("active_encoder") or cfg.get("encoder") or ""),
                     "active_hevc_mode": _parse_int(cfg.get("active_hevc_mode"), 0),
                     "active_av1_mode": _parse_int(cfg.get("active_av1_mode"), 0),
+                    "bitrate_limits": {
+                        "min_kbps": 1000,
+                        "safe_max_kbps": 12000,
+                        "fps_max_kbps": 25000,
+                        "p2p_fallback_max_kbps": 40000,
+                        "sunshine_max_kbps": sun_max_kbps,
+                        "p2p_effective_max_kbps": 40000,
+                    },
                     "config": {
-                        "max_bitrate": _parse_int(cfg.get("max_bitrate"), 0),
+                        "max_bitrate": sun_max_kbps,
                         "hevc_mode": _parse_int(cfg.get("hevc_mode"), 0),
                         "av1_mode": _parse_int(cfg.get("av1_mode"), 0),
                         "hdr_prep": str(cfg.get("hdr_prep") or "automatic"),
@@ -1118,8 +1237,19 @@ class EmbeddedTunnelClient:
             active = await asyncio.to_thread(self._ime_locker.set_enabled, enabled, ttl, neutralize_mouse)
             return web.json_response({"ok": True, "enabled": active, "mouse_neutralized": self._ime_locker._mouse_neutralized})
 
+        async def handle_net_diag_get(_request: web.Request) -> web.Response:
+            return web.json_response(
+                {
+                    "ok": True,
+                    "node_id": self._node_id or str(self.last_welcome.get("node_id") or ""),
+                    "display_name": self.display_name,
+                    "host_netcheck": dict(self.last_net_profile or {}),
+                }
+            )
+
         app = web.Application(middlewares=[_lan_cors_mw])
         app.router.add_get("/lp-api/self-identity", handle_self_identity)
+        app.router.add_get("/lp-api/net-diag", handle_net_diag_get)
         app.router.add_post("/lp-api/game-mode", handle_game_mode)
         app.router.add_get("/lp-api/sunshine/coupled", handle_coupled_get)
         app.router.add_post("/lp-api/sunshine/coupled", handle_coupled_post)
@@ -1256,6 +1386,22 @@ class EmbeddedTunnelClient:
                 headers = {k: v for k, v in msg.get("headers", []) if k.lower() != "x-lp-self-node"}
                 req_ssl = None
             try:
+                if (
+                    target == "web"
+                    and method.upper() == "DELETE"
+                    and "/host/stream/webrtc/" in path.lower()
+                ):
+                    self._v6_bridge.close_session(path)
+                elif (
+                    target == "web"
+                    and method.upper() == "PATCH"
+                    and "/host/stream/webrtc/" in path.lower()
+                    and body
+                ):
+                    try:
+                        self._v6_bridge.punch_from_trickle(path, body.decode("utf-8", errors="ignore"))
+                    except Exception:
+                        pass
                 async with local_session.request(
                     method,
                     url,
@@ -1265,18 +1411,73 @@ class EmbeddedTunnelClient:
                     ssl=req_ssl,
                     timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=3600),
                 ) as resp:
-                    await send_json(
-                        {
-                            "type": "http_res_head",
-                            "sid": sid,
-                            "status": resp.status,
-                            "reason": resp.reason or "",
-                            "headers": [[k, v] for k, v in resp.headers.items()],
-                        }
+                    clean_path = path.split("?", 1)[0].rstrip("/").lower()
+                    is_webrtc_answer = (
+                        target == "web"
+                        and method.upper() == "POST"
+                        and clean_path.endswith("/host/stream/webrtc")
+                        and 200 <= resp.status < 300
                     )
-                    async for chunk in resp.content.iter_any():
-                        await send_bin(pack_frame(KIND_HTTP_CHUNK, sid, chunk))
-                    await send_json({"type": "http_res_end", "sid": sid})
+                    if is_webrtc_answer:
+                        raw_body = await resp.read()
+                        out_body = raw_body
+                        try:
+                            sdp_txt = raw_body.decode("utf-8", errors="ignore")
+                            loc_hdr = str(resp.headers.get("Location") or "")
+                            allow_host_relay = any(
+                                k.lower() == "x-lp-allow-host-relay" and str(v).strip() == "1"
+                                for k, v in msg.get("headers", [])
+                            )
+                            browser_cands_hdr = ""
+                            for k, v in msg.get("headers", []):
+                                if k.lower() == "x-lp-browser-cands":
+                                    browser_cands_hdr = str(v or "")
+                                    break
+                            extra_v6_peers = parse_browser_cands_header(browser_cands_hdr)
+                            host_nat_cur = str(self.last_net_profile.get("nat_type") or "")
+                            use_single_sided = (not allow_host_relay) and host_nat_cur in ("open", "cone", "symmetric")
+                            new_sdp = self._v6_bridge.enhance_answer_sdp(
+                                sdp_txt,
+                                location=loc_hdr,
+                                offer_sdp=body.decode("utf-8", errors="ignore") if body else "",
+                                single_sided_turn=use_single_sided,
+                                extra_v6_peers=extra_v6_peers,
+                            )
+                            if new_sdp != sdp_txt:
+                                out_body = new_sdp.encode("utf-8")
+                        except Exception:
+                            out_body = raw_body
+                        out_headers = [
+                            [k, v]
+                            for k, v in resp.headers.items()
+                            if k.lower() not in ("content-length", "transfer-encoding")
+                        ]
+                        out_headers.append(["Content-Length", str(len(out_body))])
+                        await send_json(
+                            {
+                                "type": "http_res_head",
+                                "sid": sid,
+                                "status": resp.status,
+                                "reason": resp.reason or "",
+                                "headers": out_headers,
+                            }
+                        )
+                        if out_body:
+                            await send_bin(pack_frame(KIND_HTTP_CHUNK, sid, out_body))
+                        await send_json({"type": "http_res_end", "sid": sid})
+                    else:
+                        await send_json(
+                            {
+                                "type": "http_res_head",
+                                "sid": sid,
+                                "status": resp.status,
+                                "reason": resp.reason or "",
+                                "headers": [[k, v] for k, v in resp.headers.items()],
+                            }
+                        )
+                        async for chunk in resp.content.iter_any():
+                            await send_bin(pack_frame(KIND_HTTP_CHUNK, sid, chunk))
+                        await send_json({"type": "http_res_end", "sid": sid})
             except asyncio.CancelledError:
                 pass
             except Exception as exc:
@@ -1407,6 +1608,176 @@ class EmbeddedTunnelClient:
                                 }
                             )
                         asyncio.create_task(_do_sync())
+                    elif t == "ota_export_req":
+                        req_id = str(obj.get("req_id") or "")
+                        async def _do_ota_export(rid: str = req_id) -> None:
+                            bundle = await asyncio.to_thread(
+                                export_client_ota_bundle,
+                                self._base_dir,
+                                __version__,
+                                None,
+                                self._static_dir,
+                            )
+                            await send_json(
+                                {
+                                    "type": "ota_export_resp",
+                                    "req_id": rid,
+                                    "ok": bool(bundle),
+                                    "bundle": bundle,
+                                }
+                            )
+                        asyncio.create_task(_do_ota_export())
+                    elif t == "ota_sync_push":
+                        bundle = obj.get("bundle")
+                        src_node = str(obj.get("from_node") or "hub")
+                        async def _do_ota_sync(b: Any = bundle, frm: str = src_node) -> None:
+                            ok, detail, new_rev = await asyncio.to_thread(
+                                stage_and_activate_ota_bundle,
+                                self._base_dir,
+                                b,
+                                self._static_dir,
+                                upgrade_only=True,
+                                run_selftest=True,
+                                log=self._log,
+                            )
+                            await send_json(
+                                {
+                                    "type": "ota_sync_ack",
+                                    "ok": ok,
+                                    "ota_rev": new_rev,
+                                    "detail": detail,
+                                }
+                            )
+                            if ok and self._ota_auto_restart:
+                                # Wait until no active stream session is running, then seamlessly respawn preserving elevation
+                                for _ in range(180):
+                                    if self._stop_evt.is_set():
+                                        return
+                                    busy = bool(local_ws_map)
+                                    if not busy and self.sunshine_user:
+                                        try:
+                                            cred = base64.b64encode(
+                                                f"{self.sunshine_user}:{self.sunshine_pass}".encode("utf-8")
+                                            ).decode("ascii")
+                                            async with local_session.get(
+                                                f"https://127.0.0.1:{self.local_sunshine_port}/api/sessions",
+                                                headers={
+                                                    "Host": f"localhost:{self.local_sunshine_port}",
+                                                    "Authorization": f"Basic {cred}",
+                                                },
+                                                ssl=False,
+                                                timeout=aiohttp.ClientTimeout(total=2),
+                                            ) as sr:
+                                                if sr.status == 200:
+                                                    sdata = await sr.json(content_type=None)
+                                                    slist = sdata.get("sessions", sdata) if isinstance(sdata, dict) else sdata
+                                                    if isinstance(slist, list) and any(
+                                                        str(x.get("state", "RUNNING")).upper() == "RUNNING"
+                                                        for x in slist if isinstance(x, dict)
+                                                    ):
+                                                        busy = True
+                                        except Exception:
+                                            pass
+                                    if not busy:
+                                        await asyncio.sleep(1.0)
+                                        restart_client_preserving_elevation(self._base_dir, log=self._log)
+                                        return
+                                    await asyncio.sleep(5.0)
+                        asyncio.create_task(_do_ota_sync())
+                    elif t == "p2p_prepare":
+                        # libp2p DCUtR-style pre-stream host warmup: ensure port mapping & NetCheck are fresh
+                        async def _do_p2p_prepare() -> None:
+                            try:
+                                if not self._port_mapper.status().get("active"):
+                                    await asyncio.to_thread(self._port_mapper.map_ports)
+                                else:
+                                    await asyncio.to_thread(self._port_mapper.renew_if_due)
+                            except Exception:
+                                pass
+                        asyncio.create_task(_do_p2p_prepare())
+                    elif t == "p2p_probe":
+                        # ZeroTier-style post-relay background P2P reachability probe (dual-stack ICE-Lite)
+                        req_id = str(obj.get("req_id") or "")
+                        offer_sdp = str(obj.get("offer_sdp") or "")
+                        async def _do_p2p_probe(rid: str = req_id, sdp: str = offer_sdp) -> None:
+                            try:
+                                t_host = str(self.last_welcome.get("turn_host") or "").strip()
+                                t_port = int(self.last_welcome.get("turn_port") or 43478)
+                                res = await asyncio.to_thread(
+                                    self._p2p_probe.handle_probe_offer, sdp, t_host, t_port
+                                )
+                                await send_json({"type": "p2p_probe_resp", "req_id": rid, **res})
+                            except Exception as exc:
+                                await send_json({"type": "p2p_probe_resp", "req_id": rid, "ok": False, "error": str(exc)})
+                        asyncio.create_task(_do_p2p_probe())
+                    elif t == "p2p_punch_prepare":
+                        req_id = str(obj.get("req_id") or "")
+                        punch_id = str(obj.get("punch_id") or "")
+                        role = str(obj.get("role") or "host")
+                        secret_hex = str(obj.get("secret") or "")
+                        max_bs = int(obj.get("max_birthday_sockets") or 256)
+                        async def _do_punch_prepare(
+                            rid: str = req_id,
+                            pid: str = punch_id,
+                            rl: str = role,
+                            sec: str = secret_hex,
+                            mbs: int = max_bs,
+                        ) -> None:
+                            try:
+                                t_host = str(self.last_welcome.get("turn_host") or "").strip()
+                                t_port = int(self.last_welcome.get("turn_port") or 43478)
+                                res = await asyncio.to_thread(
+                                    self._aggr_p2p.prepare, pid, rl, sec, t_host, t_port, mbs
+                                )
+                                await send_json({"type": "p2p_punch_ready", "req_id": rid, **res})
+                            except Exception as exc:
+                                await send_json({"type": "p2p_punch_ready", "req_id": rid, "punch_id": pid, "ok": False, "error": str(exc)})
+                        asyncio.create_task(_do_punch_prepare())
+                    elif t == "p2p_punch_go":
+                        req_id = str(obj.get("req_id") or "")
+                        punch_id = str(obj.get("punch_id") or "")
+                        peer_info = obj.get("peer") if isinstance(obj.get("peer"), dict) else {}
+                        timeout_s = float(obj.get("timeout_secs") or 2.6)
+                        cur_loop = asyncio.get_running_loop()
+
+                        def _on_punch_done(res_dict: dict[str, Any], rid: str = req_id) -> None:
+                            try:
+                                cur_loop.call_soon_threadsafe(
+                                    asyncio.create_task,
+                                    send_json({"type": "p2p_punch_result", "req_id": rid, **res_dict}),
+                                )
+                            except Exception:
+                                pass
+
+                        started = self._aggr_p2p.start_go(
+                            punch_id,
+                            peer_info,
+                            on_result=_on_punch_done,
+                            timeout_secs=timeout_s,
+                        )
+                        if not started:
+                            await send_json(
+                                {
+                                    "type": "p2p_punch_result",
+                                    "req_id": req_id,
+                                    "punch_id": punch_id,
+                                    "ok": False,
+                                    "error": "punch_session_not_found",
+                                }
+                            )
+                    elif t == "p2p_punch_bind":
+                        punch_id = str(obj.get("punch_id") or "")
+                        self._aggr_p2p.bind_webrtc(
+                            punch_id=punch_id,
+                            target_ipv4=str(obj.get("target_ipv4") or ""),
+                            target_port=int(obj.get("target_port") or 0),
+                            answer_ice_pwd=str(obj.get("answer_ice_pwd") or ""),
+                            offer_ice_pwd=str(obj.get("offer_ice_pwd") or ""),
+                        )
+                    elif t == "p2p_punch_close":
+                        punch_id = str(obj.get("punch_id") or "")
+                        if punch_id:
+                            self._aggr_p2p.close_session(punch_id)
                 elif msg.type == WSMsgType.BINARY:
                     try:
                         kind, sid, payload = unpack_frame(msg.data)

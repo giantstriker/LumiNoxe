@@ -296,15 +296,15 @@ def install_moonlight(
     ws["first_login_create_admin"] = True
     ws["first_login_assign_global_hosts"] = True
 
-    j.setdefault("webrtc", {})["include_loopback_candidates"] = False
+    webrtc_cfg = j.setdefault("webrtc", {})
+    webrtc_cfg["include_loopback_candidates"] = False
+    webrtc_cfg["port_range"] = {"min": 48550, "max": 48565}
     if b.turn_host:
         ice = [
             {
                 "urls": [
                     f"stun:{b.turn_host}:{int(b.turn_port)}",
-                    "stun:stun.miwifi.com:3478",
-                    "stun:stun.cloudflare.com:3478",
-                    "stun:stun.l.google.com:19302",
+                    "stun:stun.chat.bilibili.com:3478",
                 ],
                 "username": "",
                 "credential": "",
@@ -320,7 +320,7 @@ def install_moonlight(
                     "credential": b.turn_pass,
                 }
             )
-        j.setdefault("webrtc", {})["ice_servers"] = ice
+        webrtc_cfg["ice_servers"] = ice
 
     cfg_file.write_text(json.dumps(j, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -419,7 +419,11 @@ MOONLIGHT_STREAM_ICE_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]]
         (
             (
                 'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp})}',
+                'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp}),window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onAnswer&&window.__LP_ICE_DIAG__.onAnswer(e),this.sendIceCandidates()}',
+            ),
+            (
                 'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp}),this.sendIceCandidates()}',
+                'yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp}),window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onAnswer&&window.__LP_ICE_DIAG__.onAnswer(e),this.sendIceCandidates()}',
             ),
         ),
     ),
@@ -428,7 +432,11 @@ MOONLIGHT_STREAM_ICE_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]]
         (
             (
                 'onIceCandidate(e){var t;if(!e.candidate)return void(null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"));const n=e.candidate.toJSON().candidate;n&&this.pendingIceCandidates.push(n)}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;this.iceCandidateSendTimer=null,null!=this.iceCandidateSendTimer&&ys().clearTimeout(this.iceCandidateSendTimer);for(const t of this.pendingIceCandidates)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);if(this.location&&this.pendingIceCandidates.length>0){const e=this.pendingIceCandidates.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:e,response:"ignore"}),this.pendingIceCandidates=[]}"complete"!=this.peer.iceGatheringState&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,2e3))})}',
+                'onIceCandidate(e){var t;const n=e&&e.candidate&&e.candidate.toJSON?e.candidate.toJSON().candidate:"";if(!e.candidate||!n)return null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"),void(this.location&&this.pendingIceCandidates.length>0&&this.sendIceCandidates());window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onCandidate&&window.__LP_ICE_DIAG__.onCandidate(n),this.pendingIceCandidates.push(n),this.location&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;if(null!=this.iceCandidateSendTimer&&(ys().clearTimeout(this.iceCandidateSendTimer),this.iceCandidateSendTimer=null),this._iceSending||"closed"==this.peer.connectionState)return;if(this.location&&this.pendingIceCandidates.length>0){this._iceSending=!0;const n=this.pendingIceCandidates.splice(0);for(const t of n)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);try{const t=n.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:t,response:"ignore"}),this._iceRetry=0,window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onPatchSent&&window.__LP_ICE_DIAG__.onPatchSent(n.length)}catch(t){this.pendingIceCandidates.unshift(...n),this._iceRetry=(this._iceRetry||0)+1,this._iceRetry<=5&&"closed"!=this.peer.connectionState&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,300*this._iceRetry))}finally{this._iceSending=!1}this.location&&this.pendingIceCandidates.length>0&&"closed"!=this.peer.connectionState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}else!this.location&&"complete"!=this.peer.iceGatheringState&&"closed"!=this.peer.connectionState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,150))})}',
+            ),
+            (
                 'onIceCandidate(e){var t;if(!e.candidate)return null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"),void(this.location&&this.pendingIceCandidates.length>0&&this.sendIceCandidates());const n=e.candidate.toJSON().candidate;n&&(this.pendingIceCandidates.push(n),this.location&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30)))}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;if(null!=this.iceCandidateSendTimer&&(ys().clearTimeout(this.iceCandidateSendTimer),this.iceCandidateSendTimer=null),this._iceSending)return;if(this.location&&this.pendingIceCandidates.length>0){this._iceSending=!0;const n=this.pendingIceCandidates.splice(0);for(const t of n)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);try{const t=n.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:t,response:"ignore"}),this._iceRetry=0}catch(t){this.pendingIceCandidates.unshift(...n),this._iceRetry=(this._iceRetry||0)+1,this._iceRetry<=5&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,300*this._iceRetry))}finally{this._iceSending=!1}this.location&&this.pendingIceCandidates.length>0&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}else!this.location&&"complete"!=this.peer.iceGatheringState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,150))})}',
+                'onIceCandidate(e){var t;const n=e&&e.candidate&&e.candidate.toJSON?e.candidate.toJSON().candidate:"";if(!e.candidate||!n)return null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"),void(this.location&&this.pendingIceCandidates.length>0&&this.sendIceCandidates());window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onCandidate&&window.__LP_ICE_DIAG__.onCandidate(n),this.pendingIceCandidates.push(n),this.location&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;if(null!=this.iceCandidateSendTimer&&(ys().clearTimeout(this.iceCandidateSendTimer),this.iceCandidateSendTimer=null),this._iceSending||"closed"==this.peer.connectionState)return;if(this.location&&this.pendingIceCandidates.length>0){this._iceSending=!0;const n=this.pendingIceCandidates.splice(0);for(const t of n)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);try{const t=n.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:t,response:"ignore"}),this._iceRetry=0,window.__LP_ICE_DIAG__&&window.__LP_ICE_DIAG__.onPatchSent&&window.__LP_ICE_DIAG__.onPatchSent(n.length)}catch(t){this.pendingIceCandidates.unshift(...n),this._iceRetry=(this._iceRetry||0)+1,this._iceRetry<=5&&"closed"!=this.peer.connectionState&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,300*this._iceRetry))}finally{this._iceSending=!1}this.location&&this.pendingIceCandidates.length>0&&"closed"!=this.peer.connectionState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,30))}else!this.location&&"complete"!=this.peer.iceGatheringState&&"closed"!=this.peer.connectionState&&null==this.iceCandidateSendTimer&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,150))})}',
             ),
         ),
     ),

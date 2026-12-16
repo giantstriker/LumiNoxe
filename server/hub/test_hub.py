@@ -219,8 +219,12 @@ async def run_tests() -> None:
         assert code not in invites_disk, "plaintext invite code leaked on disk!"
 
         # 4. Connect Admin's tunnel and Alice's tunnel using their respective personal tokens
-        t_admin = EmbeddedTunnelClient(base, admin_token, "cid-admin", "admin-pc", 19890)
-        t_alice = EmbeddedTunnelClient(base, alice_token, "cid-alice", "alice-pc", 19891)
+        admin_base = Path(tmp) / "client_admin"
+        alice_base = Path(tmp) / "client_alice"
+        admin_base.mkdir(parents=True, exist_ok=True)
+        alice_base.mkdir(parents=True, exist_ok=True)
+        t_admin = EmbeddedTunnelClient(base, admin_token, "cid-admin", "admin-pc", 19890, base_dir=admin_base, ota_auto_restart=False)
+        t_alice = EmbeddedTunnelClient(base, alice_token, "cid-alice", "alice-pc", 19891, base_dir=alice_base, ota_auto_restart=False)
         t_admin.start()
         t_alice.start()
         for _ in range(40):
@@ -811,7 +815,476 @@ async def run_tests() -> None:
                 t_peer_old.stop()
                 t_peer_new.stop()
 
-        print("ALL LUMINOXE TOKEN-ONLY CLIENT, WEB INVITE, STREAMING & 4-LANG TESTS PASSED!")
+        # 19. WebRTC Traversal Upgrade: TURN TCP/TURNS Link enrichment, ephemeral HMAC creds, ICE diag API & rich net profile
+        from app import _enrich_webrtc_link_headers, _mint_ephemeral_turn_cred
+        import app as hub_app_mod
+
+        orig_turns_host = hub_app_mod.TURNS_HOST
+        orig_auth_sec = hub_app_mod.TURN_AUTH_SECRET
+        try:
+            hub_app_mod.TURNS_HOST = "turn.example.test"
+            hub_app_mod.TURN_AUTH_SECRET = "unit-test-turn-secret"
+            sample_links = [
+                ["Link", '<stun:1.2.3.4:43478>; rel="ice-server"'],
+                ["Link", '<turn:1.2.3.4:43478?transport=udp>; rel="ice-server"; username="static"; credential="old"'],
+            ]
+            enriched = _enrich_webrtc_link_headers(sample_links, "playadmin", "admin-pc")
+            link_vals = [v for k, v in enriched if k.lower() == "link"]
+            assert any("?transport=udp" in v for v in link_vals), link_vals
+            assert any("?transport=tcp" in v and "<turn:" in v for v in link_vals), f"Missing TURN TCP: {link_vals}"
+            assert any("<turns:turn.example.test:443?transport=tcp>" in v for v in link_vals), f"Missing TURNS: {link_vals}"
+            assert all('credential="old"' not in v for v in link_vals), "Ephemeral cred must replace static cred!"
+            eph = _mint_ephemeral_turn_cred("playadmin", "admin-pc")
+            assert eph and ":playadmin:admin-pc" in eph[0]
+        finally:
+            hub_app_mod.TURNS_HOST = orig_turns_host
+            hub_app_mod.TURN_AUTH_SECRET = orig_auth_sec
+
+        # Rich lan-info & ICE diagnostics POST/GET
+        async with s_admin.get(f"{base}/lp-api/nodes/admin-pc/lan-info") as r:
+            li = await r.json()
+            assert r.status == 200 and li["ok"] is True
+            assert "possible_cgnat" in li and "port_mapping" in li and "mapping_behavior" in li
+        async with s_admin.post(
+            f"{base}/lp-api/nodes/admin-pc/ice-diag",
+            json={
+                "selected_route": "p2p_ipv6",
+                "local_candidate": "host",
+                "remote_candidate": "host",
+                "protocol": "udp",
+                "p2p_strategy": "smart",
+                "offer_time_ms": 25,
+                "answer_time_ms": 210,
+                "ice_connected_ms": 340,
+                "first_frame_ms": 480,
+                "rtt_ms": 14,
+                "candidates_gathered": 6,
+                "candidates_sent": 6,
+            },
+        ) as r:
+            d_post = await r.json()
+            assert r.status == 200 and d_post["ok"] is True and d_post["count"] == 1
+        async with s_admin.get(f"{base}/lp-api/nodes/admin-pc/ice-diag") as r:
+            d_get = await r.json()
+            assert r.status == 200 and d_get["ok"] is True
+            assert d_get["total"] == 1 and d_get["p2p_count"] == 1 and d_get["p2p_rate"] == 1.0
+            assert d_get["avg_answer_ms"] == 210 and d_get["avg_first_frame_ms"] == 480 and d_get["avg_rtt_ms"] == 14
+
+        # 20. DCUtR Adaptive Strategy Matrix + Live WSS p2p-probe roundtrip + 3-KPI Duration-Weighted Upgrade Telemetry
+        from app import _compute_adaptive_p2p_plan
+
+        sess_admin = hub["tunnels"]["admin-pc"]
+        orig_nat, orig_v6, orig_prof = sess_admin.nat_type, sess_admin.has_ipv6, dict(sess_admin.net_profile)
+        try:
+            # 20a. Dual symmetric without IPv6/mapping -> immediate standard relay (zero wasted wait)
+            sess_admin.nat_type = "symmetric"
+            sess_admin.has_ipv6 = False
+            sess_admin.net_profile = {"ipv6_udp_ok": False, "port_mapping": {"mapping_verified": False}}
+            p_sym = _compute_adaptive_p2p_plan(sess_admin, {"browser_nat": "symmetric", "browser_ipv6": False, "browser_udp_ok": True})
+            assert p_sym["strategy"] == "standard" and p_sym["prefer"] == "turn_fast" and p_sym["single_sided_turn"] is True
+
+            # 20b. Host has IPv6 + Browser has IPv6 -> p2p_first ipv6_direct
+            sess_admin.has_ipv6 = True
+            sess_admin.net_profile = {"ipv6_udp_ok": True, "port_mapping": {"mapping_verified": False}}
+            p_v6 = _compute_adaptive_p2p_plan(sess_admin, {"browser_nat": "symmetric", "browser_ipv6": True, "browser_udp_ok": True})
+            assert p_v6["strategy"] == "p2p_first" and p_v6["prefer"] == "ipv6_direct"
+
+            # 20c. Host has verified UPnP/PCP port mapping vs 4G symmetric browser -> p2p_first port_mapped_ipv4
+            sess_admin.has_ipv6 = False
+            sess_admin.net_profile = {"ipv6_udp_ok": False, "port_mapping": {"mapping_verified": True, "protocol": "pcp"}}
+            p_pm = _compute_adaptive_p2p_plan(sess_admin, {"browser_nat": "symmetric", "browser_ipv6": False, "browser_udp_ok": True})
+            assert p_pm["strategy"] == "p2p_first" and p_pm["prefer"] == "port_mapped_ipv4"
+
+            # 20d. Browser UDP blocked -> standard turn_tcp_tls
+            p_blk = _compute_adaptive_p2p_plan(sess_admin, {"browser_nat": "blocked", "browser_udp_ok": False})
+            assert p_blk["strategy"] == "standard" and p_blk["prefer"] == "turn_tcp_tls"
+        finally:
+            sess_admin.nat_type, sess_admin.has_ipv6, sess_admin.net_profile = orig_nat, orig_v6, orig_prof
+
+        # 20e. Live POST /p2p-coordinate + Live WSS roundtrip POST /p2p-probe through EmbeddedTunnelClient!
+        async with s_admin.post(
+            f"{base}/lp-api/nodes/admin-pc/p2p-coordinate",
+            json={"browser_nat": "cone", "browser_ipv6": True, "browser_udp_ok": True},
+        ) as r:
+            coord = await r.json()
+            assert r.status == 200 and coord["ok"] is True and "plan" in coord and "host_netcheck" in coord
+
+        probe_offer = (
+            "v=0\r\n"
+            "o=- 1 2 IN IP4 127.0.0.1\r\n"
+            "s=-\r\n"
+            "t=0 0\r\n"
+            "a=group:BUNDLE 0\r\n"
+            "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+            "c=IN IP4 0.0.0.0\r\n"
+            "a=ice-ufrag:b123\r\n"
+            "a=ice-pwd:browserpwd12345678901234\r\n"
+            "a=mid:0\r\n"
+            "a=sctp-port:5000\r\n"
+        )
+        async with s_admin.post(
+            f"{base}/lp-api/nodes/admin-pc/p2p-probe",
+            json={"offer_sdp": probe_offer},
+        ) as r:
+            pr = await r.json()
+            assert r.status == 200 and pr["ok"] is True, f"Live WSS p2p-probe failed: {pr}"
+            assert "a=ice-lite" in pr["answer_sdp"] and "a=candidate:" in pr["answer_sdp"]
+
+        # 20f. 3-KPI Duration-Weighted Post-Relay Upgrade Scenario (10s TURN -> 3590s P2P = 99.72% P2P duration ratio!)
+        hub["ice_diag"].pop("admin-pc", None)
+        async with s_admin.post(
+            f"{base}/lp-api/nodes/admin-pc/ice-diag",
+            json={
+                "session_id": "sess-zt-upgrade-1",
+                "initial_route": "turn_udp",
+                "final_route": "turn_udp",
+                "selected_route": "turn_udp",
+                "turn_secs": 10.0,
+                "p2p_secs": 0.0,
+                "upgrade_probes": 1,
+                "upgrade_probe_hits": 1,
+                "answer_time_ms": 180,
+                "first_frame_ms": 420,
+                "rtt_ms": 42,
+            },
+        ) as r:
+            u1 = await r.json()
+            assert r.status == 200 and u1["ok"] is True and u1["updated"] is False
+        async with s_admin.post(
+            f"{base}/lp-api/nodes/admin-pc/ice-diag",
+            json={
+                "session_id": "sess-zt-upgrade-1",
+                "final_route": "p2p_ipv6",
+                "selected_route": "p2p_ipv6",
+                "turn_secs": 10.0,
+                "p2p_secs": 3590.0,
+                "upgraded_to_p2p": True,
+                "rtt_ms": 16,
+            },
+        ) as r:
+            u2 = await r.json()
+            assert r.status == 200 and u2["ok"] is True and u2["updated"] is True and u2["count"] == 1
+        async with s_admin.get(f"{base}/lp-api/nodes/admin-pc/ice-diag") as r:
+            kpi = await r.json()
+            assert r.status == 200 and kpi["ok"] is True
+            assert kpi["total"] == 1
+            assert kpi["first_p2p_rate"] == 0.0
+            assert kpi["final_p2p_rate"] == 1.0
+            assert abs(kpi["p2p_duration_ratio"] - 0.9972) < 0.0005, f"Bad ratio: {kpi}"
+            assert kpi["upgrades_completed"] == 1 and kpi["upgrade_probes_succeeded"] == 1
+
+        # 21. Layer 2/3 Network Quality Diagnostics APIs (/net-diag/ping, /download, /report) & Owner Isolation
+        async with s_admin.get(f"{base}/lp-api/nodes/admin-pc/net-diag/ping") as r:
+            p_res = await r.json()
+            assert r.status == 200 and p_res["ok"] is True and isinstance(p_res["ts_ms"], int)
+            assert "no-store" in r.headers.get("Cache-Control", "")
+        async with s_alice.get(f"{base}/lp-api/nodes/admin-pc/net-diag/ping") as r:
+            assert r.status in (401, 403, 503), f"Cross-user net-diag ping must be denied, got {r.status}"
+        async with s_admin.get(f"{base}/lp-api/nodes/admin-pc/net-diag/download?bytes=131072") as r:
+            dl_bytes = await r.read()
+            assert r.status == 200 and len(dl_bytes) == 131072
+            assert r.headers.get("Content-Encoding") == "identity"
+        async with s_admin.post(
+            f"{base}/lp-api/nodes/admin-pc/net-diag/report",
+            json={
+                "https_mbps": 85.4,
+                "udp_mbps": 5.2,
+                "idle_rtt_ms": 24,
+                "loaded_rtt_ms": 38,
+                "bufferbloat_ms": 14,
+                "bottleneck": "udp_throttled",
+                "recommended_kbps": 4000,
+                "stepped_results": [
+                    {"target_mbps": 2, "actual_mbps": 1.98, "loss_pct": 0.0, "rtt_ms": 22},
+                    {"target_mbps": 5, "actual_mbps": 4.91, "loss_pct": 0.2, "rtt_ms": 23},
+                    {"target_mbps": 10, "actual_mbps": 5.03, "loss_pct": 24.0, "rtt_ms": 25},
+                ],
+            },
+        ) as r:
+            rep = await r.json()
+            assert r.status == 200 and rep["ok"] is True and rep["report"]["bottleneck"] == "udp_throttled"
+        async with s_admin.get(f"{base}/lp-api/nodes/admin-pc/ice-diag") as r:
+            d2 = await r.json()
+            assert r.status == 200 and d2["latest_net_diag"]["https_mbps"] == 85.4
+            assert len(d2["latest_net_diag"]["stepped_results"]) == 3
+
+        # 22. A/B Dual-Slot Safe Incremental Client OTA Sync (/lp-api/ota/status, /lp-api/ota/upload, live WSS push & account cache)
+        import json as _json
+        from src import ota_updater as _ota_mod
+
+        async with aiohttp.ClientSession() as s_anon:
+            async with s_anon.get(f"{base}/lp-api/ota/status") as r:
+                assert r.status == 401, f"expected 401 for unauth ota/status, got {r.status}"
+            async with s_anon.post(f"{base}/lp-api/ota/upload", json={}) as r:
+                assert r.status == 401, f"expected 401 for unauth ota/upload, got {r.status}"
+
+        # Wait briefly for initial hello -> ota_export_req -> account cache of rev 1
+        for _ in range(40):
+            async with s_admin.get(f"{base}/lp-api/ota/status") as r:
+                ost = await r.json()
+            if r.status == 200 and ost.get("cached_ota_rev", 0) >= 1:
+                break
+            await asyncio.sleep(0.1)
+        assert ost["ok"] is True and ost["cached_ota_rev"] >= 1, f"Initial peer OTA cache failed: {ost}"
+        assert any(n["node_id"] == "admin-pc" and n["ota_rev"] >= 1 for n in ost["online_nodes"])
+
+        # Tampered OTA upload must be rejected (400)
+        next_ota_rev = _ota_mod.OTA_PATCH_REV + 1
+        bundle_r2 = _ota_mod.export_client_ota_bundle(suite_root / "client", client_version="1.0.99-ota", ota_rev=next_ota_rev)
+        assert bundle_r2 is not None
+        tampered_ota = _json.loads(_json.dumps(bundle_r2))
+        tampered_ota["payload_sha256"] = "0" * 64
+        async with s_admin.post(f"{base}/lp-api/ota/upload", json=tampered_ota) as r:
+            assert r.status == 400
+
+        # Valid OTA upload (next_ota_rev) caches on Hub & pushes over live WSS to admin-pc -> stages slot_a!
+        async with s_admin.post(f"{base}/lp-api/ota/upload", json=bundle_r2) as r:
+            up = await r.json()
+            assert r.status == 200 and up["ok"] is True and up["ota_rev"] == next_ota_rev and up["pushed_nodes"] == 1, f"OTA upload failed: {up}"
+
+        admin_ota_state = admin_base / ".ota" / "state.json"
+        for _ in range(80):
+            if admin_ota_state.is_file():
+                st_a = _json.loads(admin_ota_state.read_text(encoding="utf-8"))
+                if int(st_a.get("pending_rev") or 0) == next_ota_rev:
+                    break
+            await asyncio.sleep(0.15)
+        assert admin_ota_state.is_file(), "admin-pc did not write .ota/state.json after live WSS ota_sync_push"
+        st_a = _json.loads(admin_ota_state.read_text(encoding="utf-8"))
+        assert st_a["pending_slot"] == "slot_a" and st_a["pending_rev"] == next_ota_rev
+        assert (admin_base / ".ota" / "slot_a" / "src" / "tunnel.py").is_file()
+
+        # Alice's node MUST NOT receive admin's OTA upload (account isolation)
+        assert not (alice_base / ".ota" / "state.json").is_file(), "Cross-account OTA leak!"
+
+        # Newly connecting same-account peer (admin-pc2) automatically pulls next_ota_rev from Hub cache!
+        admin2_base = Path(tmp) / "client_admin2"
+        admin2_base.mkdir(parents=True, exist_ok=True)
+        t_admin2 = EmbeddedTunnelClient(base, admin_token, "cid-admin2", "admin-pc2", 19892, base_dir=admin2_base, ota_auto_restart=False)
+        t_admin2.start()
+        try:
+            admin2_state = admin2_base / ".ota" / "state.json"
+            for _ in range(80):
+                if admin2_state.is_file():
+                    st_a2 = _json.loads(admin2_state.read_text(encoding="utf-8"))
+                    if int(st_a2.get("pending_rev") or 0) == next_ota_rev:
+                        break
+                await asyncio.sleep(0.15)
+            assert admin2_state.is_file(), "admin-pc2 did not auto-pull next_ota_rev from account cache"
+            st_a2 = _json.loads(admin2_state.read_text(encoding="utf-8"))
+            assert st_a2["pending_slot"] == "slot_a" and st_a2["pending_rev"] == next_ota_rev
+
+            # 23. NAT 0-7 /net-diag + Real Dual-EmbeddedTunnelClient LAN Helper Aggressive P2P Punch Test!
+            async with s_alice.get(f"{base}/lp-api/nodes/admin-pc/net-diag") as r_iso1:
+                assert r_iso1.status in (401, 403), f"Cross-user net-diag must be denied, got {r_iso1.status}"
+            async with s_alice.post(f"{base}/lp-api/nodes/admin-pc/helper-punch-test") as r_iso2:
+                assert r_iso2.status in (401, 403), f"Cross-user helper-punch-test must be denied, got {r_iso2.status}"
+            async with s_admin.get(f"{base}/lp-api/nodes/admin-pc/net-diag") as r_nd:
+                nd_j = await r_nd.json()
+                assert r_nd.status == 200 and nd_j["ok"] is True, f"net-diag failed: {nd_j}"
+                assert nd_j["lan_helper"]["available"] is True, f"Expected admin-pc2 as LAN helper: {nd_j}"
+            async with s_admin.post(f"{base}/lp-api/nodes/admin-pc/helper-punch-test") as r_hp:
+                hp_j = await r_hp.json()
+                assert r_hp.status == 200 and hp_j["ok"] is True and hp_j["method"] != "failed", f"helper-punch-test failed: {hp_j}"
+                print(f"[test_hub] Live Dual-Client Helper Punch OK: {hp_j['method']} ({hp_j['elapsed_ms']}ms, sockets={hp_j['sockets_opened']})")
+
+            # 24. X-LP-Local-Helper proxy/dual-stack bypass + Asymmetric NAT 3 (Cone) <-> NAT 4 (Symmetric) Birthday Punch
+            # Even when viewer X-Forwarded-For differs completely from Helper's tunnel IP (e.g. proxy or IPv6 vs IPv4),
+            # explicit X-LP-Local-Helper header must still select admin-pc2 cleanly (and reject cross-user/self).
+            async with s_admin.get(
+                f"{base}/lp-api/nodes/admin-pc/net-diag",
+                headers={"X-Forwarded-For": "203.0.113.99", "X-LP-Local-Helper": "admin-pc2"},
+            ) as r_lh:
+                lh_j = await r_lh.json()
+                assert r_lh.status == 200 and lh_j["ok"] is True
+                assert lh_j["lan_helper"]["available"] is True and lh_j["lan_helper"]["helper_node_id"] == "admin-pc2", f"X-LP-Local-Helper failed: {lh_j}"
+            async with s_admin.get(
+                f"{base}/lp-api/nodes/admin-pc/net-diag",
+                headers={"X-Forwarded-For": "203.0.113.99", "X-LP-Local-Helper": "admin-pc"},
+            ) as r_self_lh:
+                slh_j = await r_self_lh.json()
+                assert r_self_lh.status == 200 and slh_j["lan_helper"]["available"] is False, "Target host must never be selected as its own helper"
+
+            # Verify asymmetric NAT 3 (strict APDF Cone, scanner) <-> NAT 4 (Symmetric random, opener) via live loopback NAT 3 APDF relay!
+            import select as _sel, socket as _sock, threading as _thr
+            from src import net_traversal as _nt_mod
+
+            sec_hex = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+            h_sess = _nt_mod._AggressivePunchSession("nat34-test", "host", sec_hex, max_birthday_sockets=256)
+            b_sess = _nt_mod._AggressivePunchSession("nat34-test", "helper", sec_hex, max_birthday_sockets=256)
+            # Strict Port-Restricted Cone (NAT 3 APDF) wrapper directly on h_sess._v4_sock:
+            # - Outbound sendto((ip, port)): records `port` in allowed_src_ports and sends via real UDP socket.
+            # - Inbound recvfrom(): reads from real UDP socket and DROPS any packet whose src port is NOT in allowed_src_ports!
+            allowed_src_ports: set[int] = set()
+            dropped_by_apdf = [0]
+            orig_h_sock = h_sess._v4_sock
+            nat3_wan_port = h_sess.v4_local_port
+
+            class _Nat3ApdfSock:
+                def __init__(self, inner: _sock.socket) -> None:
+                    self._inner = inner
+                def fileno(self) -> int:
+                    return self._inner.fileno()
+                def sendto(self, data: bytes, addr: tuple) -> int:
+                    allowed_src_ports.add(int(addr[1]))
+                    return self._inner.sendto(data, addr)
+                def recvfrom(self, bufsize: int):
+                    while True:
+                        pkt, src = self._inner.recvfrom(bufsize)
+                        if int(src[1]) in allowed_src_ports:
+                            return pkt, src
+                        dropped_by_apdf[0] += 1
+                def setsockopt(self, *a, **kw):
+                    return self._inner.setsockopt(*a, **kw)
+                def close(self):
+                    return self._inner.close()
+
+            h_sess._v4_sock = _Nat3ApdfSock(orig_h_sock)  # type: ignore[assignment]
+            try:
+                # Stage 1/2 MUST fail: host is told bogus peer port 1025 (simulating NAT 4 changing port per destination)
+                h_sess.pub_ip, h_sess.pub_port = "127.0.0.1", nat3_wan_port
+                b_sess.pub_ip, b_sess.pub_port = "127.0.0.1", 1025
+                if h_sess._v6_sock:
+                    h_sess._v6_sock.close(); h_sess._v6_sock = None
+                if b_sess._v6_sock:
+                    b_sess._v6_sock.close(); b_sess._v6_sock = None
+                res_box: dict[str, dict] = {}
+                done_evt = asyncio.Event()
+                loop_cur = asyncio.get_running_loop()
+
+                def _cb(role_k: str):
+                    def _inner(d: dict):
+                        res_box[role_k] = d
+                        if len(res_box) >= 2:
+                            loop_cur.call_soon_threadsafe(done_evt.set)
+                    return _inner
+
+                # Host is NAT 3 (Cone, scanner); Helper is NAT 4 (Symmetric random, opener -> aims all 256 sockets at nat3_wan_port!)
+                h_sess.start_go(
+                    {
+                        "lan_ip": "", "v4_local_port": 0,
+                        "pub_ip": "127.0.0.1", "pub_port": 1025,
+                        "port_stride": -15000, "port_allocation": "random",
+                        "self_nat_type": "cone", "self_nat_level": 3,
+                        "peer_nat_type": "symmetric", "peer_nat_level": 4,
+                    },
+                    on_result=_cb("host"),
+                    timeout_secs=3.0,
+                )
+                b_sess.start_go(
+                    {
+                        "lan_ip": "", "v4_local_port": 0,
+                        "pub_ip": "127.0.0.1", "pub_port": nat3_wan_port,
+                        "port_stride": 0, "port_allocation": "stable_mapped",
+                        "self_nat_type": "symmetric", "self_nat_level": 4,
+                        "peer_nat_type": "cone", "peer_nat_level": 3,
+                    },
+                    on_result=_cb("helper"),
+                    timeout_secs=3.0,
+                )
+                await asyncio.wait_for(done_evt.wait(), timeout=4.2)
+                assert res_box["host"]["ok"] is True and res_box["helper"]["ok"] is True, f"Asymmetric NAT 3/4 punch failed: {res_box}"
+                assert res_box["host"]["bday_role"] == "scanner" and res_box["helper"]["bday_role"] == "opener", f"Wrong roles: {res_box}"
+                assert res_box["host"]["method"] == "birthday_collision" and res_box["helper"]["method"] == "birthday_collision", f"Expected birthday_collision: {res_box}"
+                assert dropped_by_apdf[0] > 0, "NAT 3 APDF simulator should have dropped Stage 1/unmatched packets"
+                print(
+                    f"[test_hub] Strict NAT 3(APDF)<->NAT 4 Birthday Punch OK: "
+                    f"host({res_box['host']['bday_role']}, probes={res_box['host']['probes_sent']}) <-> "
+                    f"helper({res_box['helper']['bday_role']}, socks={res_box['helper']['sockets_opened']}), "
+                    f"apdf_drops={dropped_by_apdf[0]}, elapsed={res_box['helper']['elapsed_ms']}ms"
+                )
+
+                # 25. Helper anti-STUN-hijack media peer locking + txid-routed STUN responses + 0% RTP burst loss
+                import struct as _st25
+                from src import net_traversal as _nt
+                mw_sock = _sock.socket(_sock.AF_INET, _sock.SOCK_DGRAM)
+                mw_sock.bind(("127.0.0.1", 0))
+                mw_sock.settimeout(1.5)
+                mw_port = int(mw_sock.getsockname()[1])
+                browser_a = _sock.socket(_sock.AF_INET, _sock.SOCK_DGRAM)
+                browser_a.bind(("127.0.0.1", 0))
+                browser_a.settimeout(1.5)
+                browser_a_port = int(browser_a.getsockname()[1])
+                browser_b = _sock.socket(_sock.AF_INET, _sock.SOCK_DGRAM)
+                browser_b.bind(("127.0.0.1", 0))
+                browser_b.settimeout(1.5)
+                browser_b_port = int(browser_b.getsockname()[1])
+                try:
+                    h_sess.bind_webrtc("127.0.0.1", mw_port, answer_ice_pwd="anspwd1234", offer_ice_pwd="offpwd1234")
+                    b_sess.bind_webrtc(answer_ice_pwd="anspwd1234", offer_ice_pwd="offpwd1234")
+                    hlp_addr = ("127.0.0.1", b_sess.helper_lan_port)
+
+                    # Browser A sends active RTCP/media packet -> locks Helper's media peer to Browser A
+                    rtcp_pkt = b"\x80\xc8\x00\x06" + b"\x11" * 24
+                    browser_a.sendto(rtcp_pkt, hlp_addr)
+                    got_rtcp, mw_src = mw_sock.recvfrom(4096)
+                    assert got_rtcp == rtcp_pkt, f"RTCP mismatch: got={got_rtcp!r} expected={rtcp_pkt!r}"
+
+                    # Browser B (backup ICE candidate) sends STUN Binding Request (no USE-CANDIDATE)
+                    txid_b = b"TXIDBACKUP01"
+                    stun_req_b = _st25.pack("!HHI12s", 0x0001, 0, _nt.STUN_MAGIC_COOKIE, txid_b)
+                    browser_b.sendto(stun_req_b, hlp_addr)
+                    got_stun_req, _ = mw_sock.recvfrom(4096)
+                    assert got_stun_req == stun_req_b
+                    assert b_sess.stun_hijacks_blocked >= 1, f"Expected backup STUN hijack blocked, got {b_sess.stun_hijacks_blocked}"
+                    assert b_sess._browser_peer == ("127.0.0.1", browser_a_port), f"Media peer hijacked: {b_sess._browser_peer}"
+
+                    # Host sends back STUN 0x0101 response for txid_b + 40 x 1200B video RTP packets!
+                    xport = mw_port ^ (_nt.STUN_MAGIC_COOKIE >> 16)
+                    xip = _st25.unpack("!I", _sock.inet_aton("127.0.0.1"))[0] ^ _nt.STUN_MAGIC_COOKIE
+                    xma_attr = _st25.pack("!HHBBHI", 0x0020, 8, 0, 0x01, xport, xip)
+                    stun_resp_b = _st25.pack("!HHI12s", 0x0101, len(xma_attr), _nt.STUN_MAGIC_COOKIE, txid_b) + xma_attr
+                    mw_sock.sendto(stun_resp_b, mw_src)
+                    for seq_i in range(40):
+                        rtp_pkt = _st25.pack("!BBH", 0x80, 0x60, seq_i) + (b"\xAB" * 1196)
+                        mw_sock.sendto(rtp_pkt, mw_src)
+
+                    # Browser B must receive its STUN 0x0101 reply (and NO video RTP!)
+                    got_b_resp, _ = browser_b.recvfrom(4096)
+                    assert got_b_resp[0:2] == b"\x01\x01" and got_b_resp[8:20] == txid_b, "STUN 0x0101 not routed to Browser B"
+
+                    # Browser A must receive all 40/40 video RTP packets with 0% loss!
+                    got_seqs = set()
+                    for _ in range(40):
+                        rp, _ = browser_a.recvfrom(4096)
+                        assert rp[0:2] == b"\x80\x60" and len(rp) == 1200
+                        got_seqs.add(_st25.unpack("!H", rp[2:4])[0])
+                    assert len(got_seqs) == 40, f"Expected 40/40 RTP packets at Browser A, got {len(got_seqs)}"
+
+                    # Verify Browser B receives zero leaked RTP packets
+                    browser_b.settimeout(0.08)
+                    try:
+                        leaked, _ = browser_b.recvfrom(4096)
+                        raise AssertionError(f"Video RTP leaked to non-nominated Browser B: len={len(leaked)}")
+                    except _sock.timeout:
+                        pass
+
+                    # Now Browser B sends STUN Binding Request WITH USE-CANDIDATE (0x0025) -> legitimate nomination switch!
+                    use_cand_attr = _st25.pack("!HH", 0x0025, 0)
+                    stun_nom_b = _st25.pack("!HHI12s", 0x0001, len(use_cand_attr), _nt.STUN_MAGIC_COOKIE, b"TXIDNOMINAT2") + use_cand_attr
+                    browser_b.sendto(stun_nom_b, hlp_addr)
+                    mw_sock.recvfrom(4096)
+                    assert b_sess._browser_peer == ("127.0.0.1", browser_b_port), f"USE-CANDIDATE switch failed: {b_sess._browser_peer}"
+                    rtp_after = _st25.pack("!BBH", 0x80, 0x60, 999) + (b"\xCD" * 100)
+                    mw_sock.sendto(rtp_after, mw_src)
+                    browser_b.settimeout(1.5)
+                    got_after, _ = browser_b.recvfrom(4096)
+                    assert got_after == rtp_after, "Post-USE-CANDIDATE RTP did not route to Browser B"
+                    print(
+                        f"[test_hub] Anti-STUN-Hijack & RTP Burst OK: 40/40 RTP (0% loss), "
+                        f"hijacks_blocked={b_sess.stun_hijacks_blocked}, paced_yields={h_sess.paced_yields}"
+                    )
+                finally:
+                    mw_sock.close()
+                    browser_a.close()
+                    browser_b.close()
+            finally:
+                h_sess.close()
+                b_sess.close()
+        finally:
+            t_admin2.stop()
+
+        print("ALL LUMINOXE TOKEN-ONLY CLIENT, WEB INVITE, STREAMING, OTA & 4-LANG TESTS PASSED!")
     finally:
         if t_admin:
             t_admin.stop()

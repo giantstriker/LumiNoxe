@@ -394,9 +394,9 @@
       afk_hint: "切后台超过 15 秒或闲置达设定时间会自动降码率，切回或操作即刻恢复。",
       mode_menu_title: "传输模式切换",
       mode_safe: "安全模式",
-      mode_safe_sub: "WSS 443 伪装 · 8 Mbps / 60 fps · 稳、防运营商限速",
-      mode_fps: "帧数模式",
-      mode_fps_sub: "WebRTC / P2P 优先 · 低延迟高帧 · 自动恢复高码率",
+      mode_safe_sub: "WSS 443 保底 · 5 Mbps / 60 fps · 稳、防运营商限速",
+      mode_fps: "帧速模式",
+      mode_fps_sub: "WebRTC · 自动 P2P",
       mode_switching: "正在切换到 {mode}...",
       mode_already: "当前已是 {mode}",
       mode_hint: "切换传输协议将自动无痛重连（约 2 秒），无需退出游戏。",
@@ -565,9 +565,9 @@
       afk_hint: "切背景超過 15 秒或閒置達設定時間會自動降碼率，切回或操作即刻恢復。",
       mode_menu_title: "傳輸模式切換",
       mode_safe: "安全模式",
-      mode_safe_sub: "WSS 443 偽裝 · 8 Mbps / 60 fps · 穩、防電信商限速",
-      mode_fps: "幀數模式",
-      mode_fps_sub: "WebRTC / P2P 優先 · 低延遲高幀 · 自動恢復高碼率",
+      mode_safe_sub: "WSS 443 保底 · 5 Mbps / 60 fps · 穩、防電信商限速",
+      mode_fps: "幀速模式",
+      mode_fps_sub: "WebRTC · 自動 P2P",
       mode_switching: "正在切換到 {mode}...",
       mode_already: "目前已是 {mode}",
       mode_hint: "切換傳輸協定將自動無痛重連（約 2 秒），無需退出遊戲。",
@@ -736,9 +736,9 @@
       afk_hint: "Lowers bitrate after 15s in background or idle timeout; restores immediately on return.",
       mode_menu_title: "Stream Mode",
       mode_safe: "Safe Mode",
-      mode_safe_sub: "WSS 443 Stealth · 8 Mbps / 60 fps · Stable, anti-QoS",
+      mode_safe_sub: "WSS 443 Stealth · 5 Mbps / 60 fps · Stable, anti-QoS",
       mode_fps: "FPS Mode",
-      mode_fps_sub: "WebRTC / P2P Priority · Lowest latency & high FPS",
+      mode_fps_sub: "WebRTC · Auto P2P",
       mode_switching: "Switching to {mode}...",
       mode_already: "Already in {mode}",
       mode_hint: "Switching transport reconnects seamlessly (~2s) without closing your game.",
@@ -909,7 +909,7 @@
       mode_safe: "安全モード",
       mode_safe_sub: "WSS 443 偽装 · 8 Mbps / 60 fps · 安定・帯域制限回避",
       mode_fps: "フレームモード",
-      mode_fps_sub: "WebRTC / P2P 優先 · 低遅延・高フレームレート",
+      mode_fps_sub: "WebRTC · 自動 P2P",
       mode_switching: "{mode} に切替中...",
       mode_already: "すでに {mode} です",
       mode_hint: "切替時はゲームを終了せず約2秒でシームレス再接続します。",
@@ -1585,54 +1585,8 @@
   // ==================== 7. Compact, Clean & 104-Key Keyboard Styles ====================
   const css = document.createElement("style");
   css.textContent = `
-    /* Keep moonlight-web sidebar & modal cleanly above live virtual keys, and shrink oversized sidebar buttons */
-    .sidebar-overlay { z-index: 5000 !important; }
+    /* Keep moonlight-web modal cleanly above live virtual keys (sidebar shell styles live in plugin_core.js) */
     .modal-background { z-index: 6000 !important; }
-    #sidebar-root .sidebar-content {
-      padding: 8px !important;
-      border-radius: 10px !important;
-      max-width: 230px !important;
-    }
-    #sidebar-root .sidebar-stream-buttons {
-      display: grid !important;
-      grid-template-columns: 1fr 1fr !important;
-      gap: 5px !important;
-      margin-bottom: 6px !important;
-    }
-    #sidebar-root .sidebar-stream button {
-      font-size: 12px !important;
-      font-weight: 600 !important;
-      padding: 6px 8px !important;
-      margin: 0 !important;
-      min-height: 30px !important;
-      border-radius: 7px !important;
-      border-width: 1px !important;
-      box-shadow: none !important;
-      line-height: 1.2 !important;
-      white-space: nowrap !important;
-      transform: none !important;
-    }
-    #sidebar-root .sidebar-stream button:hover {
-      transform: none !important;
-      box-shadow: none !important;
-    }
-    #sidebar-root .sidebar-stream label {
-      font-size: 11px !important;
-      margin: 4px 0 2px !important;
-      display: block !important;
-      color: #cbd5e1 !important;
-    }
-    #sidebar-root .sidebar-stream select,
-    #sidebar-root .sidebar-stream .select-polyfill-display {
-      font-size: 12px !important;
-      padding: 4px 7px !important;
-      margin: 0 0 4px !important;
-      max-width: none !important;
-      width: 100% !important;
-      box-sizing: border-box !important;
-      border-radius: 6px !important;
-      border-width: 1px !important;
-    }
 
     #lp-tc-layer {
       position: fixed; inset: 0; z-index: 100;
@@ -3146,6 +3100,9 @@
 
   function getCurrentStreamMode() {
     try {
+      if (window.__LP_MODE_PROFILES__ && typeof window.__LP_MODE_PROFILES__.getMode === "function") {
+        return window.__LP_MODE_PROFILES__.getMode();
+      }
       const ms = JSON.parse(localStorage.getItem("mlSettings") || "null");
       if (ms && ms.dataTransport && ms.dataTransport !== "websocket") return "fps";
     } catch (_e) {}
@@ -3161,33 +3118,39 @@
       return;
     }
     try {
-      let ms = {};
-      try {
-        const parsed = JSON.parse(localStorage.getItem("mlSettings") || "null");
-        if (parsed && typeof parsed === "object") ms = parsed;
-      } catch (_e) {}
-      if (targetMode === "safe") {
-        // Remember user's high-FPS bitrate/fps before switching to Safe Mode
-        if (ms.bitrate && Number(ms.bitrate) > 8000) {
-          localStorage.setItem(PERF_PREF_KEY, JSON.stringify({ bitrate: Number(ms.bitrate), fps: Number(ms.fps || 60) }));
-        }
-        ms.dataTransport = "websocket";
-        ms.bitrate = 8000;
-        ms.fps = 60;
-        ms.canvasVsync = true;
+      const mpApi = window.__LP_MODE_PROFILES__;
+      if (mpApi) {
+        // Each mode's video profile is strictly isolated in lp_mode_video_profiles_v1;
+        // switch directly to targetMode without copying mlSettings back into the previous mode.
+        mpApi.applyModeToMlSettings(targetMode);
       } else {
-        ms.dataTransport = "auto";
-        let pref = null;
-        try { pref = JSON.parse(localStorage.getItem(PERF_PREF_KEY) || "null"); } catch (_e) {}
-        if (pref && pref.bitrate >= 10000) {
-          ms.bitrate = pref.bitrate;
-          if (pref.fps >= 60) ms.fps = pref.fps;
-        } else if (!ms.bitrate || Number(ms.bitrate) <= 8000) {
-          ms.bitrate = 20000;
+        let ms = {};
+        try {
+          const parsed = JSON.parse(localStorage.getItem("mlSettings") || "null");
+          if (parsed && typeof parsed === "object") ms = parsed;
+        } catch (_e) {}
+        if (targetMode === "safe") {
+          if (ms.bitrate && Number(ms.bitrate) > 5000) {
+            localStorage.setItem(PERF_PREF_KEY, JSON.stringify({ bitrate: Number(ms.bitrate), fps: Number(ms.fps || 60) }));
+          }
+          ms.dataTransport = "websocket";
+          ms.bitrate = 5000;
+          ms.fps = 60;
+          ms.canvasVsync = true;
+        } else {
+          ms.dataTransport = "auto";
+          let pref = null;
+          try { pref = JSON.parse(localStorage.getItem(PERF_PREF_KEY) || "null"); } catch (_e) {}
+          if (pref && pref.bitrate >= 10000) {
+            ms.bitrate = pref.bitrate;
+            if (pref.fps >= 60) ms.fps = pref.fps;
+          } else if (!ms.bitrate || Number(ms.bitrate) <= 5000) {
+            ms.bitrate = 15000;
+          }
         }
+        localStorage.setItem("mlSettings", JSON.stringify(ms));
+        localStorage.setItem("lp_qos_defaults_v1", "1");
       }
-      localStorage.setItem("mlSettings", JSON.stringify(ms));
-      localStorage.setItem("lp_qos_defaults_v1", "1");
     } catch (_e) {}
 
     const wasFullscreen = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
@@ -3195,6 +3158,7 @@
     document.documentElement.classList.add("lp-suppress-modal");
     showBgPill(T.mode_switching.replace("{mode}", label));
     try {
+      window.__LP_MODE_SWITCHING__ = true;
       sessionStorage.removeItem(BG_HIDDEN_KEY);
       sessionStorage.setItem(BG_RESUME_KEY, JSON.stringify({ ts: Date.now(), tries: 0, modeSwitch: true, wasFullscreen }));
     } catch (_e) {}
@@ -3204,15 +3168,25 @@
   function renderModeMenu() {
     if (!modeMenu) return;
     const cur = getCurrentStreamMode();
+    let safeSub = T.mode_safe_sub;
+    let fpsSub = T.mode_fps_sub;
+    try {
+      const mpApi = window.__LP_MODE_PROFILES__;
+      if (mpApi) {
+        const profs = mpApi.loadProfiles();
+        safeSub = `WSS 443 保底 (1~12M) · ${mpApi.formatSummary(profs.safe, "safe")}`;
+        fpsSub = `中继 ${mpApi.formatSummary(profs.fps, "fps")} · P2P ${mpApi.formatSummary(profs.p2p, "p2p")}`;
+      }
+    } catch (_e) {}
     modeMenu.innerHTML =
       `<h3><span>⇄ ${T.mode_menu_title}</span><button type="button" id="lpmode-x" style="padding:2px 8px">✕</button></h3>` +
       `<div class="lp-mode-list">` +
       `<button type="button" id="lpmode-safe" class="lp-mode-card${cur === "safe" ? " active" : ""}">` +
-      `<span><span class="lp-mc-title">🛡️ ${T.mode_safe}</span><span class="lp-mc-sub">${T.mode_safe_sub}</span></span>` +
+      `<span><span class="lp-mc-title">🛡️ ${T.mode_safe}</span><span class="lp-mc-sub">${safeSub}</span></span>` +
       `<span class="lp-mc-chk">${cur === "safe" ? "✓" : ""}</span>` +
       `</button>` +
       `<button type="button" id="lpmode-fps" class="lp-mode-card${cur === "fps" ? " active" : ""}">` +
-      `<span><span class="lp-mc-title">⚡ ${T.mode_fps}</span><span class="lp-mc-sub">${T.mode_fps_sub}</span></span>` +
+      `<span><span class="lp-mc-title">⚡ ${T.mode_fps}</span><span class="lp-mc-sub">${fpsSub}</span></span>` +
       `<span class="lp-mc-chk">${cur === "fps" ? "✓" : ""}</span>` +
       `</button>` +
       `</div>` +
@@ -3368,7 +3342,7 @@
       dataAttr: "data-lp-afk-btn",
       order: 40,
       render: (btn) => {
-        const lbl = afkState.active ? `🌙 ${T.sb_afk} (${T.afk_on})` : `🌙 ${T.sb_afk}`;
+        const lbl = afkState.active ? `🌙 ${T.sb_afk} ✓` : `🌙 ${T.sb_afk}`;
         if (btn.firstChild && btn.firstChild.nodeType === 3) {
           if (btn.firstChild.nodeValue !== lbl) btn.firstChild.nodeValue = lbl;
         } else {
@@ -3569,7 +3543,7 @@
   let fgDropCheckTimer = null;
 
   function onTransportDrop() {
-    if (userExited || bgTimedOut || window.__LP_KICKED__) return;
+    if (userExited || bgTimedOut || window.__LP_KICKED__ || window.__LP_IDLE_DISCONNECTED__ || window.__LP_USER_EXITED__) return;
     const isHidden = document.visibilityState === "hidden";
     const justReturned = bgReturnedAt > 0 && (Date.now() - bgReturnedAt) < 4000;
     if (isHidden) {
@@ -3602,7 +3576,7 @@
   }
 
   function triggerPainlessReconnect(reason) {
-    if (reconnectingNow || userExited || bgTimedOut || window.__LP_KICKED__) return;
+    if (reconnectingNow || userExited || bgTimedOut || window.__LP_KICKED__ || window.__LP_IDLE_DISCONNECTED__ || window.__LP_USER_EXITED__) return;
     // Never auto-reload stream.html without explicit button click (prevents silent hijack / kick-back loops!)
     recordDiag("reconnect_prompt", { reason: reason || "unknown" });
     reconnectingNow = true;
@@ -3710,7 +3684,7 @@
     const mo = document.getElementById("modal-overlay");
     if (mo) {
       new MutationObserver(() => {
-        if (userExited || bgTimedOut || window.__LP_KICKED__) return;
+        if (userExited || bgTimedOut || window.__LP_KICKED__ || window.__LP_IDLE_DISCONNECTED__ || window.__LP_USER_EXITED__) return;
         if (isNativeFatalModalOpen()) {
           if (document.visibilityState === "hidden") {
             droppedWhileBg = true;
@@ -3885,14 +3859,15 @@
   }
 
   function syncAfkSidebarBtn() {
-    const sep = (LANG === "zh-CN" || LANG === "zh-TW" || LANG === "ja") ? "：" : ": ";
     document.querySelectorAll("[data-lp-afk-btn='1']").forEach((btn) => {
-      const lbl = afkManualLocked ? `🌙 ${T.sb_afk}${sep}${T.on}` : `🌙 ${T.sb_afk}`;
+      const lbl = (afkManualLocked || afkState.active) ? `🌙 ${T.sb_afk} ✓` : `🌙 ${T.sb_afk}`;
       if (btn.firstChild && btn.firstChild.nodeType === 3) {
         if (btn.firstChild.nodeValue !== lbl) btn.firstChild.nodeValue = lbl;
       } else {
         btn.insertBefore(document.createTextNode(lbl), btn.firstChild);
       }
+      btn.style.borderColor = afkState.active ? "rgba(251,191,36,0.75)" : "";
+      btn.style.background = afkState.active ? "rgba(245,158,11,0.22)" : "";
     });
   }
 
@@ -4007,6 +3982,7 @@
     let lastMoveTrack = 0;
     const markActivity = (e) => {
       if (e && e.target && afkPill && (e.target === afkPill || afkPill.contains(e.target))) return;
+      if (e && e.target && typeof e.target.closest === "function" && e.target.closest("#sidebar-root, #lp-sidebar-handle")) return;
       lastActivityAt = Date.now();
       if (afkState.active && afkState.reason === "idle" && !afkManualLocked) {
         exitAfk("activity");
