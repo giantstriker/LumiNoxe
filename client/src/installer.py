@@ -462,6 +462,15 @@ MOONLIGHT_STREAM_ICE_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]]
             ),
         ),
     ),
+    (
+        "webcodecs_disable_444_rext",
+        (
+            (
+                "return yield Promise.all(t),e.h264High8444=!1,e}",
+                "return yield Promise.all(t),e.h264High8444=!1,e.h265Rext8444=!1,e.h265Rext10444=!1,e.av1High8444=!1,e.av1High10444=!1,e}",
+            ),
+        ),
+    ),
 )
 
 

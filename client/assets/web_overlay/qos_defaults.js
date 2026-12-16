@@ -2163,6 +2163,33 @@
     }
   } catch (_err) {}
 
+  // Guard against Android/mobile WebCodecs falsely reporting 4:4:4 profiles (hev1.6.* / hvc1.6.* / av01.0.08M.*)
+  // as supported: Sunshine NVENC negotiates video_codec=1024 (HEVC RExt 4:4:4), which immediately crashes mobile
+  // hardware MediaCodec with "EncodingError: Decoding error." while 4:2:0 (hev1.1.6 / hev1.2.4) decodes smoothly.
+  try {
+    if (typeof VideoDecoder !== "undefined" && typeof VideoDecoder.isConfigSupported === "function" && !VideoDecoder.__lp444GuardPatched) {
+      var _origIsCfgSup = VideoDecoder.isConfigSupported.bind(VideoDecoder);
+      VideoDecoder.isConfigSupported = function (cfg) {
+        try {
+          var c = cfg && typeof cfg.codec === "string" ? cfg.codec.toLowerCase() : "";
+          if (
+            c.indexOf("hev1.6.") === 0 ||
+            c.indexOf("hvc1.6.") === 0 ||
+            c.indexOf("av01.0.08m.") === 0 ||
+            c.indexOf("av01.1.") === 0 ||
+            c.indexOf("av01.2.") === 0 ||
+            c.indexOf("avc1.f4") === 0 ||
+            c.indexOf("avc3.f4") === 0
+          ) {
+            return Promise.resolve({ supported: false, config: cfg });
+          }
+        } catch (_vcErr) {}
+        return _origIsCfgSup(cfg);
+      };
+      VideoDecoder.__lp444GuardPatched = true;
+    }
+  } catch (_vdErr) {}
+
   // Two stream modes. Keep the legacy P2P profile for the direct bitrate target.
   (function initModeVideoProfiles() {
     var PROFILES_KEY = "lp_mode_video_profiles_v1";
