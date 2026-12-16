@@ -19,6 +19,7 @@ a = Analysis(
         'tkinter.ttk',
         'tkinter.scrolledtext',
         'src.service_runner',
+        'src.gyro_bridge',
         'src.net_traversal',
         'src.ota_updater',
     ],

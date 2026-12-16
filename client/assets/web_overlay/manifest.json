@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "overlay_rev": 105,
+  "overlay_rev": 107,
   "client_version": "1.0.7",
   "modules": [
     {
@@ -63,8 +63,8 @@
       "scope": "stream",
       "core": false,
       "order": 70,
-      "size": 87155,
-      "sha256": "326dee804534cd15e63048fb5713c3e7609fe1c282bc88dd34e83fdebb140ed5"
+      "size": 115187,
+      "sha256": "f2b5f8b58c1d7d24bfab21e78c6d8be33165ad5c14cbfff45af395eec2eaa3d7"
     },
     {
       "id": "touch_controls",

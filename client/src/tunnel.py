@@ -24,6 +24,7 @@ from aiohttp import WSMsgType, web
 
 from . import __version__
 from .config_store import app_base_dir
+from .gyro_bridge import LocalGyroBridge
 from .net_traversal import (
     AggressiveP2PManager,
     DEFAULT_WEBRTC_PORT_MAX,
@@ -639,6 +640,7 @@ class EmbeddedTunnelClient:
         self._self_guard_secret = secrets.token_hex(24)
         self._ime_locker = _WinImeLocker()
         self._log = log or (lambda _m: None)
+        self._gyro_bridge = LocalGyroBridge(log=self._log)
         self._on_status = on_status or (lambda _ok, _d: None)
         self._port_mapper = PortMapper(
             port_min=DEFAULT_WEBRTC_PORT_MIN,
@@ -696,6 +698,10 @@ class EmbeddedTunnelClient:
 
     def stop(self) -> None:
         self._stop_evt.set()
+        try:
+            self._gyro_bridge.stop()
+        except Exception:
+            pass
         loop = self._loop
         if loop and not loop.is_closed():
             try:
@@ -994,8 +1000,9 @@ class EmbeddedTunnelClient:
             if request.method == "OPTIONS":
                 return web.Response(status=204, headers=_cors_headers(request))
             resp = await handler(request)
-            for k, v in _cors_headers(request).items():
-                resp.headers[k] = v
+            if not getattr(resp, "prepared", False):
+                for k, v in _cors_headers(request).items():
+                    resp.headers[k] = v
             return resp
 
         async def handle_self_identity(request: web.Request) -> web.Response:
@@ -1247,10 +1254,86 @@ class EmbeddedTunnelClient:
                 }
             )
 
+        def _is_loopback_peer(peer: str) -> bool:
+            p = (peer or "").strip().lower()
+            if p in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                return True
+            try:
+                ip = ipaddress.ip_address(p.split("%", 1)[0])
+                if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+                    ip = ip.ipv4_mapped
+                return ip.is_loopback
+            except Exception:
+                return False
+
+        async def handle_gyro_status(request: web.Request) -> web.Response:
+            if not _is_loopback_peer(request.remote or ""):
+                return web.json_response({"ok": False, "error": "loopback_only"}, status=403)
+            dsu_port = _parse_int(request.query.get("dsu_port"), 26760)
+            st = await asyncio.to_thread(self._gyro_bridge.get_status, dsu_port)
+            return web.json_response(st)
+
+        async def handle_gyro_ws(request: web.Request) -> web.StreamResponse:
+            if not _is_loopback_peer(request.remote or ""):
+                return web.json_response({"ok": False, "error": "loopback_only"}, status=403)
+            source_pref = str(request.query.get("source") or "auto").strip().lower()
+            dsu_port = _parse_int(request.query.get("dsu_port"), 26760)
+            ws = web.WebSocketResponse(heartbeat=20.0, autoping=True, compress=False)
+            await ws.prepare(request)
+            loop = asyncio.get_running_loop()
+            sub = self._gyro_bridge.subscribe(loop, source_pref=source_pref, dsu_port=dsu_port)
+            try:
+                init_st = await asyncio.to_thread(self._gyro_bridge.get_status, dsu_port)
+                await ws.send_str(json.dumps({"t": "status", **init_st}, ensure_ascii=False))
+
+                async def _send_loop() -> None:
+                    last_st_ts = time.monotonic()
+                    while not ws.closed:
+                        try:
+                            msg = await asyncio.wait_for(sub.queue.get(), timeout=1.5)
+                            await ws.send_str(msg)
+                        except asyncio.TimeoutError:
+                            now_t = time.monotonic()
+                            if now_t - last_st_ts >= 1.5 and not ws.closed:
+                                last_st_ts = now_t
+                                snap = await asyncio.to_thread(self._gyro_bridge.get_status, sub.dsu_port)
+                                await ws.send_str(json.dumps({"t": "status", **snap}, ensure_ascii=False))
+                        except asyncio.CancelledError:
+                            break
+                        except Exception:
+                            break
+
+                sender_task = asyncio.create_task(_send_loop())
+                try:
+                    async for msg in ws:
+                        if msg.type == WSMsgType.TEXT:
+                            try:
+                                obj = json.loads(msg.data)
+                                if isinstance(obj, dict) and obj.get("t") == "config":
+                                    if obj.get("source") in ("auto", "hid", "dsu"):
+                                        sub.source_pref = str(obj["source"])
+                                    if "dsu_port" in obj:
+                                        sub.dsu_port = max(1024, min(65535, _parse_int(obj["dsu_port"], 26760)))
+                            except Exception:
+                                pass
+                        elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE, WSMsgType.CLOSED):
+                            break
+                finally:
+                    sender_task.cancel()
+                    try:
+                        await sender_task
+                    except BaseException:
+                        pass
+            finally:
+                self._gyro_bridge.unsubscribe(sub)
+            return ws
+
         app = web.Application(middlewares=[_lan_cors_mw])
         app.router.add_get("/lp-api/self-identity", handle_self_identity)
         app.router.add_get("/lp-api/net-diag", handle_net_diag_get)
         app.router.add_post("/lp-api/game-mode", handle_game_mode)
+        app.router.add_get("/lp-api/gyro/status", handle_gyro_status)
+        app.router.add_get("/lp-api/gyro/ws", handle_gyro_ws)
         app.router.add_get("/lp-api/sunshine/coupled", handle_coupled_get)
         app.router.add_post("/lp-api/sunshine/coupled", handle_coupled_post)
         app.router.add_post("/lp-api/sunshine/stop-session", handle_stop_session)

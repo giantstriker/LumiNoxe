@@ -1,0 +1,47 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-android-apk.yml'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build installable Android APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon
+
+      - name: Rename and inspect APK
+        run: |
+          mkdir -p dist-apk
+          APK_SRC=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          test -n "$APK_SRC"
+          cp "$APK_SRC" dist-apk/LumiNoxe-Android-v1.0.0.apk
+          ls -lh dist-apk/LumiNoxe-Android-v1.0.0.apk
+          sha256sum dist-apk/LumiNoxe-Android-v1.0.0.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumiNoxe-Android-APK
+          path: dist-apk/LumiNoxe-Android-v1.0.0.apk
+          retention-days: 30

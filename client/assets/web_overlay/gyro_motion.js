@@ -49,8 +49,18 @@
       editing_cfg: "当前独立配置",
       prof_phone: "手机配置",
       prof_gamepad: "手柄配置",
-      repick_hid: "换手柄",
-      hid_no_api: "当前浏览器未开放 WebHID 接口，无法直接读取外设手柄内置陀螺仪（请改用手机陀螺仪，或在支持 WebHID 的浏览器中使用）。",
+      repick_hid: "换手柄/重连",
+      gp_source: "手柄陀螺仪来源",
+      src_auto: "⚡ 自动(本地桥优先)",
+      src_bridge: "🔌 本地桥(HID/DSU)",
+      src_webhid: "🌐 浏览器 WebHID",
+      src_apk: "📱 安卓客户端原生接管",
+      apk_no_pad: "安卓客户端已就绪，暂未检测到带陀螺仪的外接手柄（请用蓝牙/USB 连接 PS4/PS5/Switch 手柄，并确保系统为 Android 12+）。",
+      dsu_port: "DSU 端口",
+      bridge_offline: "未检测到本机 LumiNoxeClient (47999/8092)，请启动控制端 LumiNoxeClient，或切到「浏览器 WebHID」。",
+      bridge_wait: "本地桥已连接，等待手柄陀螺仪数据（请切至 PS4/PS5/Switch 模式，或开启 DS4Windows / 飞智空间站 DSU 26760）。",
+      hid_http_warn: "当前为 HTTP 页面，Chrome 已禁用 WebHID；请启动本机 LumiNoxeClient 走「本地桥」，或改用 HTTPS。",
+      hid_no_api: "当前浏览器未开放 WebHID 接口，无法直接读取外设手柄内置陀螺仪（请改用手机陀螺仪，或启动本机 LumiNoxeClient 本地桥）。",
       hid_no_imu: "已连接外设手柄，但暂未收到陀螺仪数据，请确认手柄已开启并尝试重新点击启动。",
       output: "输出目标",
       out_ctrl: "🎮 手柄体感透传",
@@ -110,7 +120,17 @@
       editing_cfg: "目前獨立設定",
       prof_phone: "手機設定",
       prof_gamepad: "手把設定",
-      repick_hid: "換手把",
+      repick_hid: "換手把/重連",
+      gp_source: "手把陀螺儀來源",
+      src_auto: "⚡ 自動(本地橋優先)",
+      src_bridge: "🔌 本地橋(HID/DSU)",
+      src_webhid: "🌐 瀏覽器 WebHID",
+      src_apk: "📱 Android 客戶端原生接管",
+      apk_no_pad: "Android 客戶端已就緒，尚未偵測到帶陀螺儀的外接手把（請以藍牙/USB 連接 PS4/PS5/Switch 手把，需 Android 12+）。",
+      dsu_port: "DSU 連接埠",
+      bridge_offline: "未偵測到本機 LumiNoxeClient (47999/8092)，請啟動控制端 LumiNoxeClient 或切換至 WebHID。",
+      bridge_wait: "已連本地橋，等待手把陀螺儀資料（請切至 PS4/PS5/Switch 模式，或開啟 DS4Windows / 飛智 DSU 26760）。",
+      hid_http_warn: "目前為 HTTP 頁面，Chrome 已停用 WebHID；請啟動本機 LumiNoxeClient 使用「本地橋」，或改用 HTTPS。",
       hid_no_api: "目前瀏覽器未開放 WebHID 介面，無法讀取外接手把內建陀螺儀。",
       hid_no_imu: "已連線外接手把，但尚未收到陀螺儀資料。",
       output: "輸出目標",
@@ -171,7 +191,17 @@
       editing_cfg: "Editing Profile",
       prof_phone: "Phone Profile",
       prof_gamepad: "Gamepad Profile",
-      repick_hid: "Switch Pad",
+      repick_hid: "Switch / Retry",
+      gp_source: "Gamepad Gyro Source",
+      src_auto: "⚡ Auto (Local Bridge)",
+      src_bridge: "🔌 Local Bridge (HID/DSU)",
+      src_webhid: "🌐 Browser WebHID",
+      src_apk: "📱 Android App Native IMU",
+      apk_no_pad: "Android app bridge ready, waiting for external controller IMU (connect PS4/PS5/Switch via BT or USB on Android 12+).",
+      dsu_port: "DSU Port",
+      bridge_offline: "Local LumiNoxeClient (47999/8092) not detected. Start LumiNoxeClient locally or switch to Browser WebHID.",
+      bridge_wait: "Local bridge connected, waiting for IMU (set controller to PS4/PS5/Switch mode, or enable DS4Windows / Flydigi DSU 26760).",
+      hid_http_warn: "Plain HTTP disables Chrome WebHID. Start local LumiNoxeClient to use Local Bridge, or open via HTTPS.",
       hid_no_api: "This browser does not expose WebHID, so external controller IMU cannot be read here.",
       hid_no_imu: "External controller connected, but no IMU packets received yet.",
       output: "Output Target",
@@ -232,7 +262,17 @@
       editing_cfg: "個別プロファイル",
       prof_phone: "スマホ設定",
       prof_gamepad: "コントローラー設定",
-      repick_hid: "切替",
+      repick_hid: "切替/再接続",
+      gp_source: "ジャイロ入力ソース",
+      src_auto: "⚡ 自動(ローカル橋優先)",
+      src_bridge: "🔌 ローカル橋(HID/DSU)",
+      src_webhid: "🌐 ブラウザ WebHID",
+      src_apk: "📱 Androidアプリネイティブ",
+      apk_no_pad: "Androidアプリ準備完了。外付けコントローラーのIMU待機中（Android 12+ で PS4/PS5/Switch を接続してください）。",
+      dsu_port: "DSU ポート",
+      bridge_offline: "ローカル LumiNoxeClient (47999/8092) が見つかりません。起動するか WebHID に切替えてください。",
+      bridge_wait: "ローカル橋接続済み。IMU待機中（PS4/PS5/Switchモードにするか、DS4Windows等のDSU 26760を有効にしてください）。",
+      hid_http_warn: "HTTP環境ではChromeのWebHIDが無効です。ローカル橋を使うかHTTPSで開いてください。",
       hid_no_api: "このブラウザはWebHID未対応のため外付けコントローラーのジャイロを読み取れません。",
       hid_no_imu: "コントローラー接続済みですがIMUデータが受信されていません。",
       output: "出力先",
@@ -317,6 +357,8 @@
     swapXY: false,
     autoCalibrate: true,
     useQuat: false,
+    sourceMode: "auto", // "auto" | "bridge" | "webhid"
+    dsuPort: 26760,
     yawRelaxFactor: 1.41,
     sideReductionThreshold: 0.125,
   };
@@ -404,7 +446,8 @@
 
   // Runtime state
   let listening = false;
-  let activeSource = ""; // "HID-PS4" | "HID-PS5" | "HID-NS" | "Q" | "M"
+  let activeSource = ""; // "BRIDGE-HID-PS5" | "BRIDGE-DSU" | "HID-PS4" | "HID-PS5" | "HID-NS" | "NATIVE" | "Q" | "M"
+  let activeDeviceLabel = "";
   let quatSensor = null;
   let quatFallbackTimer = null;
   let prevQuat = null;
@@ -417,7 +460,15 @@
   let hidLastReportInfo = "";
   let hidBtWakeSent = false;
   let hidWatchdogTimer = null;
+  // Local LumiNoxeClient Gyro Bridge (Windows shared HID + Cemuhook DSU)
+  let localBridgeWs = null;
+  let localBridgePort = 0;
+  let localBridgeReconnectTimer = null;
+  let localBridgeWatchdogTimer = null;
+  let localBridgeStatus = null; // last status JSON snapshot from local client
+  let localBridgeFrames = 0;
   let controllerAnnouncedKey = ""; // `${csId}:${slot}:${type}`
+  let slotUpgradedKey = ""; // `${csId}:${slot}`
   let csCounter = 0;
   const csIds = new WeakMap();
   let lastEventTs = 0;
@@ -426,6 +477,7 @@
   let currentHz = 0;
   let lastPitchDps = 0;
   let lastYawDps = 0;
+  let lastRollDps = 0;
   let lastErrorMsg = "";
   let gotAnySample = false;
 
@@ -677,6 +729,36 @@
     };
 
     try {
+      // If a real non-Sony/non-Nintendo gamepad (e.g. XInput/generic/DS4Windows pad) was already
+      // registered by stream.js as Xbox/Unknown, Sunshine may have created an x360 virtual pad
+      // (which silently drops ControllerMotion). Disconnect once before re-announcing as DS4/NS.
+      const upgradeKey = `${cid}:${slot}:${cType}`;
+      if (slotUpgradedKey !== upgradeKey && Array.isArray(cs.controllerStates) && cs.controllerStates[slot]) {
+        let needsUpgrade = false;
+        try {
+          const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+          for (let i = 0; i < pads.length; i++) {
+            const g = pads[i];
+            if (!g || !g.connected) continue;
+            const gid = (g.id || "").toLowerCase();
+            if (gid.includes("luminoxe virtual controller")) continue;
+            const isAlreadyMotionId =
+              gid.includes("054c") || gid.includes("dualsense") || gid.includes("dualshock") ||
+              gid.includes("wireless controller") || gid.includes("playstation") ||
+              gid.includes("057e") || gid.includes("pro controller") || gid.includes("joy-con") || gid.includes("nintendo");
+            if (!isAlreadyMotionId) {
+              needsUpgrade = true;
+              break;
+            }
+          }
+        } catch (_e) {}
+        slotUpgradedKey = upgradeKey;
+        if (needsUpgrade && bridge.Mo && typeof bridge.Mo.ControllerDisconnect === "function" && typeof cs.send === "function") {
+          try {
+            cs.send(new bridge.Mo.ControllerDisconnect({ controllerNumber: slot }));
+          } catch (_de) {}
+        }
+      }
       if (Array.isArray(cs.controllerStates)) cs.controllerStates[slot] = true;
       const arrival = new bridge.Ko.ControllerArrival({
         controllerNumber: slot,
@@ -958,6 +1040,7 @@
       }
       lastPitchDps = outGx;
       lastYawDps = outGy;
+      lastRollDps = outGz;
       const slot = ensureVirtualController(bridge, rc);
       sendPacket(
         cs,
@@ -1183,49 +1266,105 @@
     return (crc ^ 0xffffffff) >>> 0;
   }
 
+  function getHidOutputReportLength(dev, reportId, fallbackLen) {
+    try {
+      if (dev && Array.isArray(dev.collections)) {
+        for (let i = 0; i < dev.collections.length; i++) {
+          const reps = dev.collections[i] && dev.collections[i].outputReports;
+          if (!Array.isArray(reps)) continue;
+          for (let j = 0; j < reps.length; j++) {
+            const r = reps[j];
+            if (r && r.reportId === reportId && Array.isArray(r.items)) {
+              let bits = 0;
+              for (let k = 0; k < r.items.length; k++) {
+                bits += (r.items[k].reportSize || 0) * (r.items[k].reportCount || 0);
+              }
+              const bytes = Math.ceil(bits / 8);
+              if (bytes >= 64 && bytes <= 128) return bytes;
+            }
+          }
+        }
+      }
+    } catch (_e) {}
+    return fallbackLen;
+  }
+
+  function hidHasInputReportId(dev, reportId) {
+    try {
+      if (dev && Array.isArray(dev.collections)) {
+        for (let i = 0; i < dev.collections.length; i++) {
+          const reps = dev.collections[i] && dev.collections[i].inputReports;
+          if (Array.isArray(reps) && reps.some((r) => r && r.reportId === reportId)) return true;
+        }
+      }
+    } catch (_e) {}
+    return false;
+  }
+
+  function sleepMs(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
   async function wakeDualShock4BtFullReport(dev) {
+    // Reading Feature Report 0x02/0x05 is the standard Windows Bluetooth trigger to switch DS4 from 10B 0x01 to 78B 0x11
     try { await dev.receiveFeatureReport(0x02); } catch (_e) {}
     try { await dev.receiveFeatureReport(0x05); } catch (_e) {}
-    // Official Bluetooth DS4 0x11 full-report wake-up packet (77 bytes with IEEE CRC-32 over [0xA2, 0x11, ...73 bytes])
+    // Official Bluetooth DS4 0x11 full-report wake-up packet (dynamic descriptor length, IEEE CRC-32 over [0xA2, 0x11, ...])
     try {
-      const payload = new Uint8Array(77);
+      const len = getHidOutputReportLength(dev, 0x11, 77);
+      const payload = new Uint8Array(len);
       payload[0] = 0xc0;
       payload[1] = 0x20;
-      const crcInput = new Uint8Array(75);
-      crcInput[0] = 0xa2;
-      crcInput[1] = 0x11;
-      crcInput.set(payload.subarray(0, 73), 2);
-      const crc = crc32Bytes(crcInput);
-      payload[73] = crc & 0xff;
-      payload[74] = (crc >>> 8) & 0xff;
-      payload[75] = (crc >>> 16) & 0xff;
-      payload[76] = (crc >>> 24) & 0xff;
+      if (len >= 77) {
+        const crcInput = new Uint8Array(75);
+        crcInput[0] = 0xa2;
+        crcInput[1] = 0x11;
+        crcInput.set(payload.subarray(0, 73), 2);
+        const crc = crc32Bytes(crcInput);
+        payload[73] = crc & 0xff;
+        payload[74] = (crc >>> 8) & 0xff;
+        payload[75] = (crc >>> 16) & 0xff;
+        payload[76] = (crc >>> 24) & 0xff;
+      }
       await dev.sendReport(0x11, payload);
     } catch (_e) {}
   }
 
   async function wakeDualSenseBtFullReport(dev) {
+    // Reading calibration Feature Report 0x05 switches DualSense Bluetooth from 10B 0x01 to 78B 0x31 full IMU mode
+    try { await dev.receiveFeatureReport(0x05); } catch (_e) {}
+    try { await dev.receiveFeatureReport(0x09); } catch (_e) {}
+    // Official Bluetooth DualSense 0x31 wake-up packet (dynamic descriptor length, IEEE CRC-32 over [0xA2, 0x31, ...])
     try {
-      await dev.receiveFeatureReport(0x05);
-    } catch (_e) {}
-    try {
-      await dev.receiveFeatureReport(0x09);
-    } catch (_e) {}
-    // Official Bluetooth DualSense 0x31 wake-up packet (77 bytes with IEEE CRC-32 over [0xA2, 0x31, ...73 bytes])
-    try {
-      const payload = new Uint8Array(77);
+      const len = getHidOutputReportLength(dev, 0x31, 77);
+      const payload = new Uint8Array(len);
       payload[0] = 0x02;
-      const crcInput = new Uint8Array(75);
-      crcInput[0] = 0xa2;
-      crcInput[1] = 0x31;
-      crcInput.set(payload.subarray(0, 73), 2);
-      const crc = crc32Bytes(crcInput);
-      payload[73] = crc & 0xff;
-      payload[74] = (crc >>> 8) & 0xff;
-      payload[75] = (crc >>> 16) & 0xff;
-      payload[76] = (crc >>> 24) & 0xff;
+      if (len >= 77) {
+        const crcInput = new Uint8Array(75);
+        crcInput[0] = 0xa2;
+        crcInput[1] = 0x31;
+        crcInput.set(payload.subarray(0, 73), 2);
+        const crc = crc32Bytes(crcInput);
+        payload[73] = crc & 0xff;
+        payload[74] = (crc >>> 8) & 0xff;
+        payload[75] = (crc >>> 16) & 0xff;
+        payload[76] = (crc >>> 24) & 0xff;
+      }
       await dev.sendReport(0x31, payload);
     } catch (_e) {}
+  }
+
+  async function wakeSwitchController(dev) {
+    // USB Switch Pro requires 0x80 handshake ([0x02] baud + [0x04] HID-only) before 0x01 subcommands emit 0x30 IMU
+    try {
+      await dev.sendReport(0x80, new Uint8Array([0x02]));
+      await sleepMs(35);
+      await dev.sendReport(0x80, new Uint8Array([0x04]));
+      await sleepMs(35);
+    } catch (_e) {}
+    await sendSwitchSubcmd(dev, 0x03, [0x30]);
+    await sleepMs(40);
+    await sendSwitchSubcmd(dev, 0x40, [0x01]);
   }
 
   function isGamepadHidCollection(dev) {
@@ -1241,9 +1380,13 @@
       return "ps4";
     }
     if (dev.vendorId === 0x057e) return "ns";
-    if (name.includes("dualsense")) return "ps5";
-    if (name.includes("dualshock") || name.includes("ps4")) return "ps4";
-    if (name.includes("pro controller") || name.includes("joy-con") || name.includes("switch")) return "ns";
+    if (name.includes("dualsense") || name.includes("ps5")) return "ps5";
+    if (name.includes("dualshock") || name.includes("ps4") || name.includes("wireless controller")) return "ps4";
+    if (name.includes("pro controller") || name.includes("joy-con") || name.includes("switch") || name.includes("nintendo")) return "ns";
+    // Third-party controllers using standard PS/Switch report layouts
+    if (hidHasInputReportId(dev, 0x30) && isGamepadHidCollection(dev)) return "ns";
+    if (hidHasInputReportId(dev, 0x31) && isGamepadHidCollection(dev)) return "ps5";
+    if (hidHasInputReportId(dev, 0x11) && isGamepadHidCollection(dev)) return "ps4";
     return "";
   }
 
@@ -1370,20 +1513,46 @@
       clearTimeout(hidWatchdogTimer);
       hidWatchdogTimer = null;
     }
+    hidValidFrames++;
+    ingestGamepadImu(
+      gx,
+      gy,
+      gz,
+      ax,
+      ay,
+      az,
+      hidKind,
+      hidKind === "ps5" ? "WebHID-PS5" : hidKind === "ns" ? "WebHID-NS" : "WebHID-PS4",
+      (hidDevice && hidDevice.productName) || hidKind.toUpperCase()
+    );
+  }
+
+  function ingestGamepadImu(gx, gy, gz, ax, ay, az, kind, srcTag, devName) {
+    if (activeMode !== "gamepad" || document.hidden) return;
     if (lastErrorMsg) {
       lastErrorMsg = "";
       syncUi();
     }
-    hidValidFrames++;
     gotAnySample = true;
+    if (kind && hidKind !== kind) {
+      hidKind = kind;
+      const targetCt = kind === "ns" ? "nintendo" : "playstation";
+      if (profiles.gamepad.controllerType !== targetCt) {
+        profiles.gamepad.controllerType = targetCt;
+        controllerAnnouncedKey = "";
+        saveProfile("gamepad");
+      }
+    }
+    if (srcTag) activeSource = srcTag;
+    if (devName) activeDeviceLabel = devName;
 
     const runCfg = profiles.gamepad;
     const runCal = cals.gamepad;
 
     const now = performance.now();
-    let dt = hidLastTs > 0 ? (now - hidLastTs) / 1000 : (hidKind === "ns" ? 1 / 60 : 1 / 250);
+    let dt = hidLastTs > 0 ? (now - hidLastTs) / 1000 : (kind === "ns" ? 1 / 60 : 1 / 250);
     hidLastTs = now;
-    if (dt <= 0.0005 || dt > 0.25) dt = hidKind === "ns" ? 1 / 60 : 1 / 250;
+    if (dt <= 0.0005 || dt > 0.25) dt = kind === "ns" ? 1 / 60 : 1 / 250;
 
     sampleCount++;
     if (!hzWindowStart) hzWindowStart = now;
@@ -1462,6 +1631,236 @@
     processGyroFrame(gx, gy, gz, ax, ay, az, dt, null, runCfg);
   }
 
+  // Native bridge entrypoint for Android WebView APK & external helpers
+  function getAndroidBridge() {
+    try {
+      if (window.LumiNoxeAndroid && typeof window.LumiNoxeAndroid.startGamepadGyro === "function") {
+        return window.LumiNoxeAndroid;
+      }
+      if (window.parent && window.parent !== window && window.parent.LumiNoxeAndroid && typeof window.parent.LumiNoxeAndroid.startGamepadGyro === "function") {
+        return window.parent.LumiNoxeAndroid;
+      }
+    } catch (_e) {}
+    return null;
+  }
+
+  function readAndroidBridgeStatus() {
+    const ab = getAndroidBridge();
+    if (!ab || typeof ab.getStatusJson !== "function") return null;
+    try {
+      return JSON.parse(String(ab.getStatusJson() || "{}"));
+    } catch (_e) {
+      return null;
+    }
+  }
+
+  let androidBridgeWatchdog = null;
+  let androidBridgeFrames = 0;
+
+  function stopAndroidBridge() {
+    if (androidBridgeWatchdog) {
+      clearTimeout(androidBridgeWatchdog);
+      androidBridgeWatchdog = null;
+    }
+    androidBridgeFrames = 0;
+    const ab = getAndroidBridge();
+    if (ab && typeof ab.stopGamepadGyro === "function") {
+      try { ab.stopGamepadGyro(); } catch (_e) {}
+    }
+  }
+
+  window.__LP_NATIVE_GYRO_PUSH__ = function (gx, gy, gz, ax, ay, az, kind, srcTag, devName) {
+    if (activeMode !== "gamepad") return;
+    if (androidBridgeWatchdog) {
+      clearTimeout(androidBridgeWatchdog);
+      androidBridgeWatchdog = null;
+    }
+    androidBridgeFrames++;
+    ingestGamepadImu(
+      Number(gx) || 0,
+      Number(gy) || 0,
+      Number(gz) || 0,
+      typeof ax === "number" ? ax : 0,
+      typeof ay === "number" ? ay : G_STD,
+      typeof az === "number" ? az : 0,
+      kind || "ps4",
+      srcTag || "APK-IMU",
+      devName || "Android Controller"
+    );
+  };
+
+  // -------------------- Local LumiNoxeClient Gyro Bridge (Windows Shared HID + Cemuhook DSU) --------------------
+  const LOCAL_BRIDGE_PORTS = [47999, 8092];
+
+  async function probeLocalGyroBridge(dsuPort) {
+    const dp = parseInt(dsuPort || profiles.gamepad.dsuPort || 26760, 10) || 26760;
+    for (let i = 0; i < LOCAL_BRIDGE_PORTS.length; i++) {
+      const port = LOCAL_BRIDGE_PORTS[i];
+      let ctrl = null;
+      let timer = null;
+      try {
+        if (typeof AbortController === "function") {
+          ctrl = new AbortController();
+          timer = setTimeout(() => ctrl.abort(), 700);
+        }
+        const resp = await fetch(`http://127.0.0.1:${port}/lp-api/gyro/status?dsu_port=${dp}`, {
+          method: "GET",
+          mode: "cors",
+          cache: "no-store",
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (timer) clearTimeout(timer);
+        if (resp && resp.ok) {
+          const data = await resp.json();
+          if (data && data.ok) {
+            localBridgePort = port;
+            localBridgeStatus = data;
+            return { port, status: data };
+          }
+        }
+      } catch (_e) {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    localBridgePort = 0;
+    localBridgeStatus = null;
+    return null;
+  }
+
+  function disconnectLocalBridge() {
+    if (localBridgeReconnectTimer) {
+      clearTimeout(localBridgeReconnectTimer);
+      localBridgeReconnectTimer = null;
+    }
+    if (localBridgeWatchdogTimer) {
+      clearTimeout(localBridgeWatchdogTimer);
+      localBridgeWatchdogTimer = null;
+    }
+    if (localBridgeWs) {
+      const ws = localBridgeWs;
+      localBridgeWs = null;
+      try {
+        ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+        ws.close();
+      } catch (_e) {}
+    }
+    localBridgeFrames = 0;
+  }
+
+  function connectLocalBridge(port, sourcePref, dsuPort) {
+    disconnectLocalBridge();
+    const dp = parseInt(dsuPort || profiles.gamepad.dsuPort || 26760, 10) || 26760;
+    const pref = sourcePref || "auto";
+    const url = `ws://127.0.0.1:${port}/lp-api/gyro/ws?source=${encodeURIComponent(pref)}&dsu_port=${dp}`;
+    return new Promise((resolve) => {
+      let settled = false;
+      let ws;
+      try {
+        ws = new WebSocket(url);
+      } catch (err) {
+        lastErrorMsg = `LocalBridge WS: ${(err && err.message) || String(err)}`;
+        resolve(false);
+        return;
+      }
+      localBridgeWs = ws;
+      const openTimeout = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { ws.close(); } catch (_e) {}
+          resolve(false);
+        }
+      }, 1500);
+
+      ws.onopen = () => {
+        clearTimeout(openTimeout);
+        if (localBridgeWs !== ws) {
+          try { ws.close(); } catch (_e) {}
+          return;
+        }
+        localBridgePort = port;
+        localBridgeFrames = 0;
+        activeSource = "BRIDGE";
+        activeDeviceLabel = `127.0.0.1:${port}`;
+        if (!settled) {
+          settled = true;
+          resolve(true);
+        }
+        localBridgeWatchdogTimer = setTimeout(() => {
+          if (activeMode === "gamepad" && localBridgeWs === ws && localBridgeFrames === 0) {
+            const devCnt = localBridgeStatus && Array.isArray(localBridgeStatus.hid_devices)
+              ? localBridgeStatus.hid_devices.length
+              : 0;
+            const rep = (localBridgeStatus && localBridgeStatus.hid_last_report) ? ` (${localBridgeStatus.hid_last_report})` : "";
+            const err = (localBridgeStatus && localBridgeStatus.last_error) ? ` [${localBridgeStatus.last_error}]` : "";
+            lastErrorMsg = `${T.bridge_wait} [HID:${devCnt} DSU:${dp}${rep}]${err}`;
+            syncUi();
+          }
+        }, 2400);
+        syncUi();
+      };
+
+      ws.onmessage = (ev) => {
+        if (localBridgeWs !== ws) return;
+        let msg;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch (_e) {
+          return;
+        }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.t === "status") {
+          localBridgeStatus = msg;
+          if (panelEl && panelEl.classList.contains("open")) updateLiveReadout();
+          return;
+        }
+        if (msg.t === "imu") {
+          if (localBridgeWatchdogTimer) {
+            clearTimeout(localBridgeWatchdogTimer);
+            localBridgeWatchdogTimer = null;
+          }
+          localBridgeFrames++;
+          ingestGamepadImu(
+            Number(msg.gx) || 0,
+            Number(msg.gy) || 0,
+            Number(msg.gz) || 0,
+            Number(msg.ax) || 0,
+            typeof msg.ay === "number" ? msg.ay : G_STD,
+            Number(msg.az) || 0,
+            msg.kind || "ps4",
+            `BRIDGE-${msg.src || "IMU"}`,
+            msg.name || "Local Bridge"
+          );
+        }
+      };
+
+      ws.onerror = () => {
+        if (!settled) {
+          clearTimeout(openTimeout);
+          settled = true;
+          resolve(false);
+        }
+      };
+
+      ws.onclose = () => {
+        clearTimeout(openTimeout);
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+        if (localBridgeWs === ws) {
+          localBridgeWs = null;
+          if (activeMode === "gamepad" && !hidDevice) {
+            localBridgeReconnectTimer = setTimeout(() => {
+              if (activeMode === "gamepad" && !hidDevice && !localBridgeWs) {
+                connectLocalBridge(port, pref, dp);
+              }
+            }, 1800);
+          }
+        }
+      };
+    });
+  }
+
   function clearHidWatchdog() {
     if (hidWatchdogTimer) {
       clearTimeout(hidWatchdogTimer);
@@ -1499,8 +1898,7 @@
       } else if (kind === "ps5") {
         await wakeDualSenseBtFullReport(dev);
       } else if (kind === "ns") {
-        await sendSwitchSubcmd(dev, 0x03, [0x30]);
-        await sendSwitchSubcmd(dev, 0x40, [0x01]);
+        await wakeSwitchController(dev);
       }
       hidDevice = dev;
       hidKind = kind;
@@ -1545,12 +1943,43 @@
     }
   }
 
+  async function exitFullscreenForPicker() {
+    let exited = false;
+    try {
+      if (document.pointerLockElement && typeof document.exitPointerLock === "function") {
+        document.exitPointerLock();
+      }
+    } catch (_e) {}
+    try {
+      if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
+        await document.exitFullscreen();
+        exited = true;
+      }
+    } catch (_e) {}
+    try {
+      if (window.parent && window.parent !== window && window.parent.document && window.parent.document.fullscreenElement) {
+        await window.parent.document.exitFullscreen();
+        exited = true;
+      }
+    } catch (_e) {}
+    if (exited) {
+      await sleepMs(140);
+    }
+  }
+
   async function pickHidDeviceInteractive() {
+    if (!window.isSecureContext) {
+      lastErrorMsg = T.hid_http_warn;
+      syncUi();
+      return null;
+    }
     if (!navigator.hid || typeof navigator.hid.requestDevice !== "function") {
       lastErrorMsg = T.hid_no_api;
       syncUi();
       return null;
     }
+    // Official Chrome often hides or dismisses the WebHID chooser while fullscreen/pointerlock is active
+    await exitFullscreenForPicker();
     try {
       const devs = await navigator.hid.requestDevice({ filters: HID_FILTERS });
       if (!devs || !devs.length) {
@@ -1581,9 +2010,37 @@
   }
 
   function handleRealGamepadAttached() {
-    // When a real physical controller connects, stop phone gyro and auto-takeover with real controller gyro if authorized
+    // When a real physical controller connects, stop phone gyro and auto-takeover via Android APK, local bridge, or authorized WebHID
     if (activeMode === "phone") {
       setActiveMode("off");
+    }
+    if (getAndroidBridge()) {
+      if (activeMode !== "gamepad") {
+        setActiveMode("gamepad");
+      } else {
+        syncUi();
+      }
+      return;
+    }
+    const srcMode = profiles.gamepad.sourceMode || "auto";
+    if (srcMode === "auto" || srcMode === "bridge") {
+      probeLocalGyroBridge(profiles.gamepad.dsuPort).then((probe) => {
+        if (probe && activeMode !== "gamepad") {
+          const st = probe.status || {};
+          if ((Array.isArray(st.hid_devices) && st.hid_devices.length > 0) || st.dsu_live || srcMode === "bridge") {
+            setActiveMode("gamepad");
+            return;
+          }
+        }
+        findAuthorizedHidDevice().then((dev) => {
+          if (dev && activeMode !== "gamepad") {
+            setActiveMode("gamepad");
+          } else {
+            syncUi();
+          }
+        });
+      });
+      return;
     }
     findAuthorizedHidDevice().then((dev) => {
       if (dev && activeMode !== "gamepad") {
@@ -1672,9 +2129,13 @@
   function stopListening() {
     stopPhoneSensors();
     detachHidDevice();
+    disconnectLocalBridge();
+    stopAndroidBridge();
     listening = false;
     activeMode = "off";
     activeSource = "";
+    activeDeviceLabel = "";
+    window.__LP_GYRO_FORCE_DS4__ = false;
     resetStreamCounters();
     sendZeroGyroPacket();
   }
@@ -1692,6 +2153,9 @@
       selectProfile("phone");
       stopPhoneSensors();
       await detachHidDevice();
+      disconnectLocalBridge();
+      stopAndroidBridge();
+      window.__LP_GYRO_FORCE_DS4__ = false;
       sendZeroGyroPacket();
       const ok = await requestMotionPermissionIfNeeded();
       if (!ok) {
@@ -1713,11 +2177,86 @@
     if (nextMode === "gamepad") {
       selectProfile("gamepad");
       stopPhoneSensors();
+      await detachHidDevice();
+      disconnectLocalBridge();
+      stopAndroidBridge();
       sendZeroGyroPacket();
+
+      // 0. If running inside LumiNoxe Android WebView APK, use native Android 12+ InputDevice.getSensorManager()
+      const androidBridge = getAndroidBridge();
+      if (androidBridge) {
+        resetStreamCounters();
+        activeMode = "gamepad";
+        listening = true;
+        window.__LP_GYRO_FORCE_DS4__ = true;
+        controllerAnnouncedKey = "";
+        activeSource = "APK-IMU";
+        androidBridgeFrames = 0;
+        try {
+          androidBridge.startGamepadGyro();
+        } catch (err) {
+          lastErrorMsg = `AndroidBridge: ${(err && err.message) || String(err)}`;
+        }
+        androidBridgeWatchdog = setTimeout(() => {
+          if (activeMode === "gamepad" && androidBridgeFrames === 0) {
+            const st = readAndroidBridgeStatus();
+            const info = st ? ` [API:${st.api || "?"} Pads:${(st.controllers || []).length}${st.lastError ? " " + st.lastError : ""}]` : "";
+            lastErrorMsg = `${T.apk_no_pad}${info}`;
+            syncUi();
+          }
+        }, 2400);
+        try { localStorage.setItem(STATE_KEY, "gamepad"); } catch (_e) {}
+        syncUi();
+        return;
+      }
+
+      const srcMode = profiles.gamepad.sourceMode || "auto";
+      const dsuPort = parseInt(profiles.gamepad.dsuPort || 26760, 10) || 26760;
+      const hasWebHid = Boolean(window.isSecureContext && navigator.hid && typeof navigator.hid.requestDevice === "function");
+
+      // 1. Try local LumiNoxeClient native HID/DSU bridge first in "auto" or "bridge" mode
+      if (!forceRepickHid && (srcMode === "auto" || srcMode === "bridge")) {
+        const probe = await probeLocalGyroBridge(dsuPort);
+        if (probe) {
+          const st = probe.status || {};
+          const hasBridgeDev = (Array.isArray(st.hid_devices) && st.hid_devices.length > 0) || Boolean(st.dsu_live);
+          if (srcMode === "bridge" || hasBridgeDev || !hasWebHid) {
+            resetStreamCounters();
+            activeMode = "gamepad";
+            listening = true;
+            window.__LP_GYRO_FORCE_DS4__ = true;
+            controllerAnnouncedKey = "";
+            const okWs = await connectLocalBridge(probe.port, "auto", dsuPort);
+            if (okWs) {
+              try { localStorage.setItem(STATE_KEY, "gamepad"); } catch (_e) {}
+              syncUi();
+              return;
+            }
+          }
+        } else if (srcMode === "bridge") {
+          lastErrorMsg = T.bridge_offline;
+          activeMode = "off";
+          listening = false;
+          window.__LP_GYRO_FORCE_DS4__ = false;
+          syncUi();
+          return;
+        }
+      }
+
+      // 2. Fallback or explicit Chrome WebHID mode
+      if (!window.isSecureContext) {
+        lastErrorMsg = T.hid_http_warn;
+        activeMode = "off";
+        listening = false;
+        window.__LP_GYRO_FORCE_DS4__ = false;
+        syncUi();
+        return;
+      }
       if (!navigator.hid || typeof navigator.hid.requestDevice !== "function") {
         lastErrorMsg = T.hid_no_api;
         activeMode = "off";
         listening = false;
+        window.__LP_GYRO_FORCE_DS4__ = false;
         syncUi();
         return;
       }
@@ -1728,17 +2267,20 @@
       if (!dev) {
         activeMode = "off";
         listening = false;
+        window.__LP_GYRO_FORCE_DS4__ = false;
         syncUi();
         return;
       }
       resetStreamCounters();
       activeMode = "gamepad";
       listening = true;
+      window.__LP_GYRO_FORCE_DS4__ = true;
       controllerAnnouncedKey = "";
       const attached = await attachHidDevice(dev);
       if (!attached) {
         activeMode = "off";
         listening = false;
+        window.__LP_GYRO_FORCE_DS4__ = false;
         syncUi();
         return;
       }
@@ -2002,6 +2544,22 @@
         </button>
       </div>
       <div class="lpg-desc" id="lpg-hid-note" style="display:none;margin-top:0;margin-bottom:10px"></div>
+      <div class="lpg-row" id="lpg-gp-src-row" style="display:none">
+        <div class="lpg-label">
+          <span>${T.gp_source}</span>
+          <button type="button" class="lpg-cal-btn" id="lpg-repick" style="padding:2px 8px;font-size:11px">🔄 ${T.repick_hid}</button>
+        </div>
+        <div class="lpg-seg" id="lpg-gp-src-seg">
+          <button type="button" data-src="auto">${T.src_auto}</button>
+          <button type="button" data-src="bridge">${T.src_bridge}</button>
+          <button type="button" data-src="webhid">${T.src_webhid}</button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;font-size:11.5px;color:#93b4dc" id="lpg-dsu-row">
+          <span>${T.dsu_port} (DS4Windows / 飞智 / BetterJoy)</span>
+          <input type="number" id="lpg-dsu-port" min="1024" max="65535" step="1" style="width:76px;padding:3px 6px;border-radius:6px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.08);color:#fff;font-size:12px;text-align:center" />
+        </div>
+        <div class="lpg-desc" id="lpg-bridge-diag" style="display:none;margin-top:6px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px"></div>
+      </div>
       <div class="lpg-row">
         <div class="lpg-label"><span>${T.output}</span></div>
         <div class="lpg-seg" id="lpg-output-seg">
@@ -2093,6 +2651,31 @@
     });
     el.querySelector("#lpg-enable-gamepad").addEventListener("click", () => {
       setActiveMode(activeMode === "gamepad" ? "off" : "gamepad");
+    });
+    el.querySelector("#lpg-repick").addEventListener("click", () => {
+      const sm = profiles.gamepad.sourceMode || "auto";
+      setActiveMode("gamepad", sm === "webhid");
+    });
+    el.querySelectorAll("#lpg-gp-src-seg button").forEach((b) => {
+      b.addEventListener("click", () => {
+        profiles.gamepad.sourceMode = b.dataset.src || "auto";
+        saveProfile("gamepad");
+        syncUi();
+        if (activeMode === "gamepad") {
+          setActiveMode("gamepad", profiles.gamepad.sourceMode === "webhid");
+        }
+      });
+    });
+    el.querySelector("#lpg-dsu-port").addEventListener("change", (e) => {
+      const p = Math.max(1024, Math.min(65535, parseInt(e.target.value, 10) || 26760));
+      profiles.gamepad.dsuPort = p;
+      e.target.value = String(p);
+      saveProfile("gamepad");
+      if (activeMode === "gamepad" && localBridgeWs && localBridgeWs.readyState === WebSocket.OPEN) {
+        try {
+          localBridgeWs.send(JSON.stringify({ t: "config", dsu_port: p }));
+        } catch (_e) {}
+      }
     });
 
     el.querySelectorAll("#lpg-output-seg button").forEach((b) => {
@@ -2202,8 +2785,40 @@
     if (b) b.textContent = txt;
   }
 
+  function updateBridgeDiag() {
+    if (!panelEl) return;
+    const diagEl = panelEl.querySelector("#lpg-bridge-diag");
+    if (!diagEl) return;
+    const parts = [];
+    const abSt = readAndroidBridgeStatus();
+    if (abSt) {
+      const ctrls = Array.isArray(abSt.controllers) ? abSt.controllers : [];
+      const names = ctrls.map((c) => `${c.name || c.kind}(${c.hasGyro ? "IMU✓" : "no-IMU"})`).join(", ");
+      parts.push(`AndroidAPK(API${abSt.api || "?"}) Pads:${ctrls.length}${names ? " [" + names + "]" : ""}`);
+    } else if (localBridgePort) {
+      const hidDevs = (localBridgeStatus && Array.isArray(localBridgeStatus.hid_devices)) ? localBridgeStatus.hid_devices : [];
+      const devNames = hidDevs.map((d) => `${d.product_name || d.kind}(${d.transport || "usb"})`).join(", ");
+      parts.push(`LocalBridge:${localBridgePort} HID:${hidDevs.length}${devNames ? " [" + devNames + "]" : ""}`);
+      if (localBridgeStatus && localBridgeStatus.dsu_live) {
+        parts.push(`DSU:${localBridgeStatus.dsu_port} (${localBridgeStatus.dsu_hz}Hz)`);
+      }
+    }
+    if (activeDeviceLabel) {
+      parts.push(`Active: ${activeDeviceLabel}`);
+    } else if (hidLastReportInfo) {
+      parts.push(`WebHID: ${hidLastReportInfo}`);
+    }
+    if (parts.length) {
+      diagEl.textContent = parts.join(" · ");
+      diagEl.style.display = "block";
+    } else {
+      diagEl.style.display = "none";
+    }
+  }
+
   function updateLiveReadout() {
     if (!panelEl || !panelEl.classList.contains("open")) return;
+    updateBridgeDiag();
     const live = panelEl.querySelector("#lpg-live");
     if (!live) return;
     if (activeMode === "off") {
@@ -2220,7 +2835,7 @@
       return;
     }
     const srcTag = activeSource ? `[${activeSource}] ` : "";
-    live.textContent = `${srcTag}P:${lastPitchDps.toFixed(0)} Y:${lastYawDps.toFixed(0)} °/s · ${currentHz}Hz`;
+    live.textContent = `${srcTag}P:${lastPitchDps.toFixed(0)} Y:${lastYawDps.toFixed(0)} R:${lastRollDps.toFixed(0)} °/s · ${currentHz}Hz`;
   }
 
   function syncSidebarButton() {
@@ -2241,7 +2856,9 @@
     syncSidebarButton();
     if (!panelEl) return;
     const warn = panelEl.querySelector("#lpg-warn");
-    const warnText = !window.isSecureContext ? T.http_warn : lastErrorMsg;
+    const hasAndroidBridge = Boolean(getAndroidBridge());
+    const showHttpWarn = !window.isSecureContext && viewProfile === "phone" && !localBridgePort && !hasAndroidBridge;
+    const warnText = showHttpWarn ? T.http_warn : lastErrorMsg;
     if (warnText) {
       warn.textContent = warnText;
       warn.style.display = "block";
@@ -2254,13 +2871,39 @@
     phoneBtn.classList.toggle("on", activeMode === "phone");
     gpBtn.classList.toggle("on", activeMode === "gamepad");
     panelEl.querySelector("#lpg-phone-badge").textContent = activeMode === "phone" ? T.on : T.off;
-    const hasWebHid = Boolean(navigator.hid && typeof navigator.hid.requestDevice === "function");
+    const hasWebHid = Boolean(window.isSecureContext && navigator.hid && typeof navigator.hid.requestDevice === "function");
     const extPad = detectExternalMotionGamepad();
+    const hasBridgeDev = Boolean(
+      localBridgePort &&
+      localBridgeStatus &&
+      ((Array.isArray(localBridgeStatus.hid_devices) && localBridgeStatus.hid_devices.length > 0) || localBridgeStatus.dsu_live)
+    );
     panelEl.querySelector("#lpg-gamepad-badge").textContent =
-      activeMode === "gamepad" ? (activeSource || T.on) : (hasWebHid && extPad ? "✓" : T.off);
+      activeMode === "gamepad" ? (activeSource || T.on) : ((hasAndroidBridge || hasBridgeDev || (hasWebHid && extPad)) ? "✓" : T.off);
+
+    const isMobileUa = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+    const gpSrcRow = panelEl.querySelector("#lpg-gp-src-row");
+    if (gpSrcRow) {
+      gpSrcRow.style.display = (!hasAndroidBridge && (!isMobileUa || viewProfile === "gamepad" || activeMode === "gamepad")) ? "block" : (hasAndroidBridge ? "block" : "none");
+      const seg = gpSrcRow.querySelector("#lpg-gp-src-seg");
+      if (seg) seg.style.display = hasAndroidBridge ? "none" : "flex";
+      const curSrc = profiles.gamepad.sourceMode || "auto";
+      gpSrcRow.querySelectorAll("#lpg-gp-src-seg button").forEach((b) => {
+        b.classList.toggle("active", b.dataset.src === curSrc);
+      });
+      const dsuRow = gpSrcRow.querySelector("#lpg-dsu-row");
+      if (dsuRow) dsuRow.style.display = (hasAndroidBridge || curSrc === "webhid") ? "none" : "flex";
+      const dsuInp = gpSrcRow.querySelector("#lpg-dsu-port");
+      if (dsuInp && document.activeElement !== dsuInp) {
+        dsuInp.value = String(profiles.gamepad.dsuPort || 26760);
+      }
+    }
 
     const hidNote = panelEl.querySelector("#lpg-hid-note");
-    if (!hasWebHid && (viewProfile === "gamepad" || extPad)) {
+    if (hasAndroidBridge && (viewProfile === "gamepad" || activeMode === "gamepad")) {
+      hidNote.textContent = T.src_apk;
+      hidNote.style.display = "block";
+    } else if (isMobileUa && !hasWebHid && (viewProfile === "gamepad" || extPad)) {
       hidNote.textContent = T.hid_android_note;
       hidNote.style.display = "block";
     } else {
@@ -2315,7 +2958,12 @@
     }
     if (backdropEl) backdropEl.classList.toggle("open", open);
     el.classList.toggle("open", open);
-    if (open) syncUi();
+    if (open) {
+      syncUi();
+      if (!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "")) {
+        probeLocalGyroBridge(profiles.gamepad.dsuPort).then(() => syncUi());
+      }
+    }
     if (window.LumiNoxePlugins && typeof window.LumiNoxePlugins.syncUiCursor === "function") {
       window.LumiNoxePlugins.syncUiCursor();
     }
@@ -2334,16 +2982,33 @@
     syncSidebarButton,
   };
 
-  // Auto-resume previous mode; if a real physical controller is already connected, prefer its gyro over phone gyro
+  // Auto-resume previous mode; prefer Android APK native bridge, then Desktop local bridge or authorized WebHID
   try {
     const prevMode = localStorage.getItem(STATE_KEY);
-    if (hasRealPhysicalGamepad()) {
+    const isMobileUa = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+    if (getAndroidBridge() && (prevMode === "gamepad" || hasRealPhysicalGamepad())) {
       selectProfile("gamepad");
-      findAuthorizedHidDevice().then((dev) => {
+      setActiveMode("gamepad");
+    } else if (!isMobileUa && (prevMode === "gamepad" || hasRealPhysicalGamepad())) {
+      selectProfile("gamepad");
+      const srcMode = profiles.gamepad.sourceMode || "auto";
+      const tryResumeGamepad = async () => {
+        if (srcMode === "auto" || srcMode === "bridge") {
+          const probe = await probeLocalGyroBridge(profiles.gamepad.dsuPort);
+          if (probe && activeMode === "off") {
+            const st = probe.status || {};
+            if (prevMode === "gamepad" || (Array.isArray(st.hid_devices) && st.hid_devices.length > 0) || st.dsu_live) {
+              setActiveMode("gamepad");
+              return;
+            }
+          }
+        }
+        const dev = await findAuthorizedHidDevice();
         if (dev && activeMode === "off") {
           setActiveMode("gamepad");
         }
-      });
+      };
+      tryResumeGamepad();
     } else if (prevMode === "phone" && window.isSecureContext && typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission !== "function") {
       setActiveMode("phone");
     } else if (prevMode === "gamepad" && navigator.hid && typeof navigator.hid.getDevices === "function") {
