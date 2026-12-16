@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "overlay_rev": 112,
+  "overlay_rev": 113,
   "client_version": "1.0.7",
   "modules": [
     {
@@ -18,8 +18,8 @@
       "scope": "all",
       "core": true,
       "order": 20,
-      "size": 139201,
-      "sha256": "93c4947d8efe19bb2a0d830289bc5bb0ab047c5d0146e71b91ff78b2adebd618"
+      "size": 139507,
+      "sha256": "0309bd40a5027d7b3f19231ebc4457d9af2752f0309101aa5123b510c708b9c4"
     },
     {
       "id": "sunshine_sync",
@@ -63,8 +63,8 @@
       "scope": "stream",
       "core": false,
       "order": 70,
-      "size": 115187,
-      "sha256": "f2b5f8b58c1d7d24bfab21e78c6d8be33165ad5c14cbfff45af395eec2eaa3d7"
+      "size": 115190,
+      "sha256": "4fd117fc8aead14eb21bdc2e438d5aae0b5bd4f81dea5defcb8628e5d3b92f28"
     },
     {
       "id": "touch_controls",
@@ -72,8 +72,8 @@
       "scope": "stream",
       "core": false,
       "order": 80,
-      "size": 191175,
-      "sha256": "afdb78b397a6af86af318babf766eb35a7b1b95539afae4265997428010121a3"
+      "size": 191207,
+      "sha256": "9c1194931a8c472124f93e1c01c883ff1d7a0e454d95661b47b9a6637ae7c7eb"
     }
   ]
 }

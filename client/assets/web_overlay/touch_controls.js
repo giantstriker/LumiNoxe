@@ -1777,8 +1777,8 @@
       border: 1px solid #3b5278; background: #1e293b; color: #f8fafc; cursor: pointer;
       box-shadow: none; transform: none; touch-action: manipulation; text-shadow: none;
     }
-    #lp-bg-card button.lp-primary { background: #2563eb; border-color: #3b82f6; }
-    #lp-bg-card button.lp-primary:hover { background: #1d4ed8; transform: none; box-shadow: none; }
+    #lp-bg-card button.lp-primary { background: #D97757; border-color: #C86747; color: #FFFEFA; }
+    #lp-bg-card button.lp-primary:hover { background: #C86747; transform: none; box-shadow: none; }
     #lp-bg-card button:hover { background: #273751; transform: none; box-shadow: none; }
 
     #lp-tc-backdrop {
@@ -1822,10 +1822,10 @@
       background: #273751; border-color: #60a5fa; box-shadow: none; transform: none;
     }
     #lp-tc-menu button.lp-primary, #lp-afk-menu button.lp-primary, #lp-mode-menu button.lp-primary, #lp-tc-editbar button.lp-primary, #lp-tc-drawer button.lp-primary, #lp-vkbd-bar button.lp-primary {
-      background: #2563eb; border-color: #3b82f6;
+      background: #D97757; border-color: #C86747; color: #FFFEFA;
     }
     #lp-tc-menu button.lp-primary:hover, #lp-afk-menu button.lp-primary:hover, #lp-tc-editbar button.lp-primary:hover, #lp-tc-drawer button.lp-primary:hover {
-      background: #1d4ed8; border-color: #60a5fa;
+      background: #C86747; border-color: #F09B78;
     }
     #lp-tc-menu button.lp-on, #lp-afk-menu button.lp-on, #lp-tc-editbar button.lp-on, #lp-vkbd-bar button.lp-on {
       background: #16a34a; border-color: #22c55e;
@@ -1992,9 +1992,9 @@
       font-size: 0.72em; color: #94a3b8; line-height: 1; margin-bottom: 1px;
     }
     .vk-key.vk-pressed {
-      background: #2563eb !important;
-      border-color: #93c5fd !important;
-      color: #ffffff !important;
+      background: #D97757 !important;
+      border-color: #F09B78 !important;
+      color: #FFFEFA !important;
       transform: translateY(1px);
     }
     .vk-gap { pointer-events: none; }

@@ -500,19 +500,19 @@ def _render_self_stream_blocked_html(lang: str, nid: str) -> str:
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{heading}</title>
 <style>
-  body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#09111f;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;padding:24px;box-sizing:border-box;}}
-  .box{{max-width:480px;width:100%;background:#111c32;border:1px solid #7f1d1d;border-radius:16px;padding:28px 24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.45);}}
-  .ico{{font-size:44px;margin-bottom:10px;}}
-  h1{{margin:0 0 12px;font-size:21px;color:#fca5a5;}}
-  p{{margin:0 0 18px;font-size:14px;line-height:1.7;color:#cbd5e1;}}
-  .nid{{display:inline-block;margin-bottom:18px;padding:4px 10px;border-radius:999px;background:#1e293b;color:#94a3b8;font-size:12px;font-family:ui-monospace,Consolas,monospace;}}
-  a.btn{{display:inline-block;padding:10px 20px;border-radius:10px;background:#2563eb;color:#fff;text-decoration:none;font-weight:600;font-size:14px;}}
-  a.btn:hover{{background:#1d4ed8;}}
+  body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F9F8F5;color:#292824;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;padding:24px;box-sizing:border-box;}}
+  .box{{max-width:480px;width:100%;background:#FFFEFA;border:1px solid #E8B9B3;border-radius:18px;padding:28px 24px;text-align:center;box-shadow:0 18px 42px rgba(41,40,36,.1);}}
+  .ico{{line-height:1;margin-bottom:14px;}}
+  h1{{margin:0 0 12px;font-size:21px;color:#9F3D31;}}
+  p{{margin:0 0 18px;font-size:14px;line-height:1.7;color:#706E65;}}
+  .nid{{display:inline-block;margin-bottom:18px;padding:4px 12px;border-radius:999px;background:#F0EEE6;color:#706E65;font-size:12px;font-family:ui-monospace,Consolas,monospace;border:1px solid #E5E3DB;}}
+  a.btn{{display:inline-block;padding:10px 22px;border-radius:11px;background:#D97757;color:#FFFEFA;text-decoration:none;font-weight:700;font-size:14px;}}
+  a.btn:hover{{background:#C86747;}}
 </style>
 </head>
 <body>
   <div class="box">
-    <div class="ico">🚫</div>
+    <div class="ico"><svg aria-hidden="true" width="54" height="54" viewBox="0 0 54 54"><circle cx="27" cy="27" r="27" fill="#FCECEA"/><circle cx="27" cy="27" r="14" stroke="#9F3D31" stroke-width="2.4" fill="none"/><line x1="17.5" y1="17.5" x2="36.5" y2="36.5" stroke="#9F3D31" stroke-width="2.4" stroke-linecap="round"/></svg></div>
     <h1>{heading}</h1>
     <div class="nid">{safe_nid}</div>
     <p>{desc}</p>

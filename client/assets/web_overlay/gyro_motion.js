@@ -2397,9 +2397,9 @@
         transition: background 0.15s, border-color 0.15s;
       }
       #lp-gyro-panel .lpg-seg button.active {
-        background: linear-gradient(135deg, #2563eb, #0284c7);
-        border-color: #60a5fa;
-        color: #fff;
+        background: linear-gradient(135deg, #D97757, #AD4F32);
+        border-color: #F09B78;
+        color: #FFFEFA;
         font-weight: 600;
       }
       #lp-gyro-panel .lpg-dual-toggle {

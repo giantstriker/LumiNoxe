@@ -79,27 +79,27 @@
             el.addEventListener(type, function (event) { event.stopPropagation(); }, { passive: true });
           });
           el.style.cssText =
-            "position:fixed;inset:0;z-index:2147483647;background:#09111f;color:#e2e8f0;" +
+            "position:fixed;inset:0;z-index:2147483647;background:#F9F8F5;color:#292824;" +
             "display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;" +
             "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;cursor:auto !important;";
           var box = document.createElement("div");
           box.style.cssText =
-            "max-width:480px;width:100%;background:#111c32;border:1px solid #7f1d1d;border-radius:16px;" +
-            "padding:28px 24px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.5);";
+            "max-width:480px;width:100%;background:#FFFEFA;border:1px solid #E8B9B3;border-radius:18px;" +
+            "padding:28px 24px;text-align:center;box-shadow:0 18px 42px rgba(41,40,36,.12);";
           var ico = document.createElement("div");
-          ico.style.cssText = "font-size:44px;margin-bottom:10px;";
-          ico.textContent = "🚫";
+          ico.style.cssText = "line-height:1;margin-bottom:14px;";
+          ico.innerHTML = '<svg aria-hidden="true" width="54" height="54" viewBox="0 0 54 54"><circle cx="27" cy="27" r="27" fill="#FCECEA"/><circle cx="27" cy="27" r="14" stroke="#9F3D31" stroke-width="2.4" fill="none"/><line x1="17.5" y1="17.5" x2="36.5" y2="36.5" stroke="#9F3D31" stroke-width="2.4" stroke-linecap="round"/></svg>';
           var h1 = document.createElement("h1");
-          h1.style.cssText = "margin:0 0 12px;font-size:21px;color:#fca5a5;";
+          h1.style.cssText = "margin:0 0 12px;font-size:21px;color:#9F3D31;";
           h1.textContent = I18N.heading;
           var p = document.createElement("p");
-          p.style.cssText = "margin:0 0 20px;font-size:14px;line-height:1.7;color:#cbd5e1;";
+          p.style.cssText = "margin:0 0 20px;font-size:14px;line-height:1.7;color:#706E65;";
           p.textContent = I18N.desc;
           var btn = document.createElement("button");
           btn.type = "button";
           btn.style.cssText =
-            "padding:10px 20px;border-radius:10px;border:0;background:#2563eb;color:#fff;" +
-            "font-weight:600;font-size:14px;cursor:pointer;";
+            "padding:10px 22px;border-radius:11px;border:0;background:#D97757;color:#FFFEFA;" +
+            "font-weight:700;font-size:14px;cursor:pointer;";
           btn.textContent = backHref ? I18N.back : I18N.close;
           btn.addEventListener("click", function () {
             if (backHref) {

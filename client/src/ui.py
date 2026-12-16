@@ -1,13 +1,13 @@
 from __future__ import annotations
 
+import math
 import threading
 import time
 import tkinter as tk
-from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, ttk
 import webbrowser
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageTk
 import pystray
 
 from . import __version__
@@ -38,6 +38,450 @@ from .service_manager import (
 )
 from .tunnel import EmbeddedTunnelClient
 
+PALETTE = {
+    "PAPER": "#F9F8F5",
+    "OAT": "#F0EEE6",
+    "OAT_HOVER": "#E5E2D7",
+    "CARD": "#FFFEFA",
+    "CARD_HOVER": "#F5F3EC",
+    "LINE": "#E5E3DB",
+    "INK": "#292824",
+    "MUTED": "#706E65",
+    "CLAY": "#D97757",
+    "CLAY_HOVER": "#C86747",
+    "RUST": "#AD4F32",
+    "PEACH": "#FAECE4",
+    "GREEN": "#34684F",
+    "GREEN_HOVER": "#2A5741",
+    "SAGE": "#E6EFE7",
+    "RED": "#9F3D31",
+    "RED_BG": "#FCECEA",
+    "RED_HOVER": "#F7DCD8",
+    "RED_BORDER": "#E8B9B3",
+    "WHITE": "#FFFEFA",
+    "CONSOLE_BG": "#1E1D1A",
+    "CONSOLE_FG": "#F5EFE6",
+}
+
+
+def _rounded_pts(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
+    r = min(r, max(1.0, (x2 - x1) / 2.0), max(1.0, (y2 - y1) / 2.0))
+    return [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+        x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+    ]
+
+
+def _make_icons() -> dict[str, ImageTk.PhotoImage]:
+    """Render 4x supersampled Sunshine & vector UI icons matching LumiNoxe Direct."""
+    out: dict[str, ImageTk.PhotoImage] = {}
+
+    def build(size: int, fn) -> ImageTk.PhotoImage:
+        scale = 4
+        img = Image.new("RGBA", (size * scale, size * scale), (0, 0, 0, 0))
+        fn(ImageDraw.Draw(img), size * scale)
+        return ImageTk.PhotoImage(img.resize((size, size), Image.Resampling.LANCZOS))
+
+    def draw_sunshine(d: ImageDraw.ImageDraw, s: int) -> None:
+        cx = cy = s / 2
+        for i in range(8):
+            ang = math.radians(i * 45)
+            dx, dy = math.cos(ang), math.sin(ang)
+            px, py = -dy, dx
+            r0, r1, w = s * 0.31, s * 0.47, s * 0.065
+            d.polygon(
+                [
+                    (cx + dx * r1, cy + dy * r1),
+                    (cx + dx * r0 - px * w, cy + dy * r0 - py * w),
+                    (cx + dx * r0 + px * w, cy + dy * r0 + py * w),
+                ],
+                fill=PALETTE["CLAY"],
+            )
+        d.ellipse([s * 0.24, s * 0.24, s * 0.76, s * 0.76], fill="#F09A3E")
+        d.ellipse([s * 0.33, s * 0.33, s * 0.67, s * 0.67], fill="#FFD88A")
+
+    def draw_pc(d: ImageDraw.ImageDraw, s: int) -> None:
+        lw = max(4, s // 14)
+        d.rounded_rectangle(
+            [s * 0.10, s * 0.16, s * 0.90, s * 0.70],
+            radius=s * 0.10,
+            fill=PALETTE["PEACH"],
+            outline=PALETTE["INK"],
+            width=lw,
+        )
+        d.rounded_rectangle([s * 0.22, s * 0.28, s * 0.78, s * 0.58], radius=s * 0.05, fill=PALETTE["CARD"])
+        d.ellipse([s * 0.43, s * 0.36, s * 0.57, s * 0.50], fill=PALETTE["CLAY"])
+        d.line([s * 0.50, s * 0.70, s * 0.50, s * 0.84], fill=PALETTE["INK"], width=lw)
+        d.line([s * 0.30, s * 0.84, s * 0.70, s * 0.84], fill=PALETTE["INK"], width=lw)
+
+    def draw_bolt(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            d.polygon(
+                [
+                    (s * 0.56, s * 0.10),
+                    (s * 0.24, s * 0.54),
+                    (s * 0.48, s * 0.54),
+                    (s * 0.42, s * 0.90),
+                    (s * 0.76, s * 0.44),
+                    (s * 0.52, s * 0.44),
+                ],
+                fill=color,
+            )
+
+        return _fn
+
+    def draw_refresh(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            lw = max(3, s // 14)
+            d.arc([s * 0.16, s * 0.16, s * 0.84, s * 0.84], start=35, end=310, fill=color, width=lw)
+            d.polygon([(s * 0.84, s * 0.16), (s * 0.84, s * 0.44), (s * 0.58, s * 0.36)], fill=color)
+
+        return _fn
+
+    def draw_stop(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            d.rounded_rectangle([s * 0.22, s * 0.22, s * 0.78, s * 0.78], radius=s * 0.14, fill=color)
+
+        return _fn
+
+    def draw_play(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            d.polygon([(s * 0.26, s * 0.18), (s * 0.82, s * 0.50), (s * 0.26, s * 0.82)], fill=color)
+
+        return _fn
+
+    def draw_copy(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            lw = max(3, s // 14)
+            d.rounded_rectangle([s * 0.16, s * 0.14, s * 0.64, s * 0.66], radius=s * 0.08, outline=color, width=lw)
+            d.rounded_rectangle(
+                [s * 0.36, s * 0.34, s * 0.84, s * 0.86],
+                radius=s * 0.08,
+                fill=PALETTE["CARD"],
+                outline=color,
+                width=lw,
+            )
+
+        return _fn
+
+    def draw_check(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            lw = max(4, s // 12)
+            d.line([(s * 0.18, s * 0.54), (s * 0.42, s * 0.76), (s * 0.82, s * 0.24)], fill=color, width=lw, joint="curve")
+
+        return _fn
+
+    def draw_pulse(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            lw = max(3, s // 14)
+            d.rounded_rectangle([s * 0.10, s * 0.14, s * 0.90, s * 0.86], radius=s * 0.14, outline=color, width=lw)
+            d.line(
+                [(s * 0.20, s * 0.52), (s * 0.36, s * 0.52), (s * 0.46, s * 0.28), (s * 0.56, s * 0.72), (s * 0.66, s * 0.52), (s * 0.80, s * 0.52)],
+                fill=PALETTE["CLAY"],
+                width=lw,
+                joint="curve",
+            )
+
+        return _fn
+
+    def draw_globe(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            lw = max(3, s // 15)
+            d.ellipse([s * 0.14, s * 0.14, s * 0.86, s * 0.86], outline=color, width=lw)
+            d.ellipse([s * 0.34, s * 0.14, s * 0.66, s * 0.86], outline=color, width=max(2, lw - 1))
+            d.line([(s * 0.15, s * 0.50), (s * 0.85, s * 0.50)], fill=color, width=max(2, lw - 1))
+
+        return _fn
+
+    def draw_exit(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            lw = max(3, s // 14)
+            d.line([(s * 0.52, s * 0.18), (s * 0.20, s * 0.18), (s * 0.20, s * 0.82), (s * 0.52, s * 0.82)], fill=color, width=lw)
+            d.line([(s * 0.40, s * 0.50), (s * 0.82, s * 0.50)], fill=color, width=lw)
+            d.polygon([(s * 0.86, s * 0.50), (s * 0.66, s * 0.33), (s * 0.66, s * 0.67)], fill=color)
+
+        return _fn
+
+    def draw_shield(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            lw = max(3, s // 14)
+            d.polygon(
+                [(s * 0.50, s * 0.12), (s * 0.84, s * 0.26), (s * 0.78, s * 0.64), (s * 0.50, s * 0.88), (s * 0.22, s * 0.64), (s * 0.16, s * 0.26)],
+                fill=PALETTE["PEACH"],
+                outline=color,
+                width=lw,
+            )
+
+        return _fn
+
+    def draw_trash(color: str):
+        def _fn(d: ImageDraw.ImageDraw, s: int) -> None:
+            lw = max(3, s // 14)
+            d.line([(s * 0.18, s * 0.26), (s * 0.82, s * 0.26)], fill=color, width=lw)
+            d.rectangle([s * 0.38, s * 0.14, s * 0.62, s * 0.26], outline=color, width=max(2, lw - 1))
+            d.rounded_rectangle([s * 0.26, s * 0.26, s * 0.74, s * 0.86], radius=s * 0.08, outline=color, width=lw)
+            d.line([(s * 0.42, s * 0.40), (s * 0.42, s * 0.72)], fill=color, width=max(2, lw - 1))
+            d.line([(s * 0.58, s * 0.40), (s * 0.58, s * 0.72)], fill=color, width=max(2, lw - 1))
+
+        return _fn
+
+    out["sunshine"] = build(34, draw_sunshine)
+    out["pc"] = build(16, draw_pc)
+    out["bolt_white"] = build(15, draw_bolt(PALETTE["WHITE"]))
+    out["bolt_clay"] = build(15, draw_bolt(PALETTE["CLAY"]))
+    out["refresh_ink"] = build(14, draw_refresh(PALETTE["INK"]))
+    out["play_green"] = build(13, draw_play(PALETTE["GREEN"]))
+    out["stop_red"] = build(13, draw_stop(PALETTE["RED"]))
+    out["copy_ink"] = build(14, draw_copy(PALETTE["INK"]))
+    out["check_ink"] = build(14, draw_check(PALETTE["INK"]))
+    out["diag_ink"] = build(15, draw_pulse(PALETTE["INK"]))
+    out["globe_white"] = build(14, draw_globe(PALETTE["WHITE"]))
+    out["globe_ink"] = build(14, draw_globe(PALETTE["INK"]))
+    out["exit_red"] = build(14, draw_exit(PALETTE["RED"]))
+    out["shield_white"] = build(14, draw_shield(PALETTE["WHITE"]))
+    out["trash_ink"] = build(14, draw_trash(PALETTE["INK"]))
+    return out
+
+
+class PillBadge(tk.Canvas):
+    """Smooth rounded status capsule matching the Android companion pills."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        text: str = "",
+        bg: str = PALETTE["OAT"],
+        fg: str = PALETTE["INK"],
+        border: str | None = None,
+        height: int = 26,
+        font: tuple = ("Microsoft YaHei UI", 8, "bold"),
+        min_width: int = 72,
+    ) -> None:
+        super().__init__(parent, height=height, width=max(min_width, 96), bg=parent.cget("bg"), highlightthickness=0, bd=0)
+        self._text = text
+        self._bg = bg
+        self._fg = fg
+        self._border = border
+        self._font = font
+        self._height = height
+        self._min_width = min_width
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.set_badge(text, bg, fg, border)
+
+    def set_badge(self, text: str, bg: str, fg: str, border: str | None = None) -> None:
+        self._text = text
+        self._bg = bg
+        self._fg = fg
+        self._border = border
+        try:
+            text_w = tkfont.Font(font=self._font).measure(text)
+        except Exception:
+            text_w = len(text) * 9
+        self.configure(width=max(self._min_width, text_w + 22))
+        self._draw()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        w = max(int(self.winfo_width() or self["width"]), 40)
+        h = max(int(self.winfo_height() or self._height), 20)
+        outline = self._border or self._bg
+        self.create_polygon(_rounded_pts(1, 1, w - 2, h - 2, h / 2), smooth=True, fill=self._bg, outline=outline, width=1.1)
+        self.create_text(w / 2, h / 2, text=self._text, fill=self._fg, font=self._font)
+
+
+class PillButton(tk.Canvas):
+    """Tactile rounded capsule button matching APK UI buttons."""
+
+    def __init__(
+        self,
+        parent: tk.Widget,
+        text: str,
+        command,
+        *,
+        bg: str = PALETTE["CARD"],
+        hover_bg: str = PALETTE["CARD_HOVER"],
+        fg: str = PALETTE["INK"],
+        border: str | None = PALETTE["LINE"],
+        icon: ImageTk.PhotoImage | None = None,
+        height: int = 36,
+        radius: int = 11,
+        font: tuple = ("Microsoft YaHei UI", 9, "bold"),
+        width: int | None = None,
+        pad_x: int = 16,
+    ) -> None:
+        try:
+            text_w = tkfont.Font(font=font).measure(text)
+        except Exception:
+            text_w = len(text) * 10
+        auto_w = max(56, text_w + pad_x * 2 + (22 if icon is not None else 0))
+        super().__init__(
+            parent,
+            height=height,
+            width=width or auto_w,
+            bg=parent.cget("bg"),
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self._text = text
+        self._cmd = command
+        self._bg = bg
+        self._hover_bg = hover_bg
+        self._fg = fg
+        self._border = border
+        self._icon = icon
+        self._radius = radius
+        self._font = font
+        self._pad_x = pad_x
+        self._fixed_width = width
+        self._hover = False
+        self._enabled = True
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def configure(self, cnf=None, **kw):  # type: ignore[override]
+        # Keep tk.Button-compatible .configure(state=..., text=...) API for existing callers
+        if "state" in kw:
+            st = kw.pop("state")
+            self.set_enabled(str(st).lower() != "disabled")
+        if "text" in kw:
+            self._text = kw.pop("text")
+            if self._fixed_width is None:
+                try:
+                    tw = tkfont.Font(font=self._font).measure(self._text)
+                except Exception:
+                    tw = len(self._text) * 10
+                super().configure(width=max(56, tw + self._pad_x * 2 + (22 if self._icon is not None else 0)))
+        if kw or cnf:
+            return super().configure(cnf, **kw)
+        self._draw()
+        return None
+
+    def configure_style(self, *, text=None, bg=None, hover_bg=None, fg=None, border=..., icon=...) -> None:
+        if text is not None:
+            self._text = text
+        if bg is not None:
+            self._bg = bg
+        if hover_bg is not None:
+            self._hover_bg = hover_bg
+        if fg is not None:
+            self._fg = fg
+        if border is not ...:
+            self._border = border
+        if icon is not ...:
+            self._icon = icon
+        self._draw()
+
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = bool(enabled)
+        super().configure(cursor="hand2" if self._enabled else "arrow")
+        self._draw()
+
+    def _on_enter(self, _e) -> None:
+        if self._enabled:
+            self._hover = True
+            self._draw()
+
+    def _on_leave(self, _e) -> None:
+        if self._hover:
+            self._hover = False
+            self._draw()
+
+    def _on_release(self, e) -> None:
+        if not self._enabled or not self._cmd:
+            return
+        if 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height():
+            self._cmd()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        w = max(int(self.winfo_width() or self["width"]), 24)
+        h = max(int(self.winfo_height() or self["height"]), 22)
+        fill = PALETTE["OAT"] if not self._enabled else (self._hover_bg if self._hover else self._bg)
+        outline = PALETTE["LINE"] if not self._enabled else (self._border or fill)
+        fg = PALETTE["MUTED"] if not self._enabled else self._fg
+        self.create_polygon(_rounded_pts(1, 1, w - 2, h - 2, self._radius), smooth=True, fill=fill, outline=outline, width=1.15)
+        if self._icon is not None and self._enabled:
+            try:
+                text_px = tkfont.Font(font=self._font).measure(self._text)
+            except Exception:
+                text_px = len(self._text) * 10
+            gap = 7 if self._text else 0
+            icon_w = 16
+            total = icon_w + gap + text_px
+            ix = max(14.0, (w - total) / 2.0 + icon_w / 2.0)
+            self.create_image(ix, h / 2, image=self._icon, anchor="center")
+            if self._text:
+                self.create_text(ix + icon_w / 2.0 + gap, h / 2, text=self._text, fill=fg, font=self._font, anchor="w")
+        else:
+            self.create_text(w / 2, h / 2, text=self._text, fill=fg, font=self._font, anchor="center")
+
+
+class _SegmentedTabHost(tk.Frame):
+    """Warm segmented capsule tab bar providing ttk.Notebook-compatible .select()/.index()."""
+
+    def __init__(self, parent: tk.Widget) -> None:
+        super().__init__(parent, bg=PALETTE["PAPER"])
+        self._bar = tk.Frame(self, bg=PALETTE["OAT"], highlightbackground=PALETTE["LINE"], highlightthickness=1, padx=4, pady=4)
+        self._bar.pack(fill="x", padx=14, pady=(0, 8))
+        self._slot = tk.Frame(self, bg=PALETTE["PAPER"])
+        self._slot.pack(fill="both", expand=True)
+        self._tabs: list[tk.Widget] = []
+        self._btns: list[PillButton] = []
+        self._current: int = 0
+
+    def add(self, child: tk.Widget, *, text: str) -> None:
+        idx = len(self._tabs)
+        self._tabs.append(child)
+        btn = PillButton(
+            self._bar,
+            text,
+            lambda i=idx: self.select(i),
+            bg=PALETTE["CARD"] if idx == 0 else PALETTE["OAT"],
+            hover_bg=PALETTE["CARD"] if idx == 0 else PALETTE["OAT_HOVER"],
+            fg=PALETTE["INK"] if idx == 0 else PALETTE["MUTED"],
+            border=PALETTE["LINE"] if idx == 0 else None,
+            height=33,
+            radius=9,
+            font=("Microsoft YaHei UI", 9, "bold"),
+        )
+        btn.pack(side="left", fill="x", expand=True, padx=(0 if idx == 0 else 4, 0))
+        self._btns.append(btn)
+        if idx == 0:
+            child.pack(fill="both", expand=True)
+
+    def select(self, tab_or_index=None):
+        if tab_or_index is None:
+            return self._current
+        idx = self._tabs.index(tab_or_index) if tab_or_index in self._tabs else int(tab_or_index)
+        for i, tab in enumerate(self._tabs):
+            if i == idx:
+                tab.pack(fill="both", expand=True)
+                self._btns[i].configure_style(
+                    bg=PALETTE["CARD"],
+                    hover_bg=PALETTE["CARD"],
+                    fg=PALETTE["INK"],
+                    border=PALETTE["LINE"],
+                )
+            else:
+                tab.pack_forget()
+                self._btns[i].configure_style(
+                    bg=PALETTE["OAT"],
+                    hover_bg=PALETTE["OAT_HOVER"],
+                    fg=PALETTE["MUTED"],
+                    border=None,
+                )
+        self._current = idx
+        return idx
+
+    def index(self, item) -> int:
+        if item == "current" or item is None:
+            return self._current
+        return self._tabs.index(item)
+
 
 class LumiNoxeClientApp(tk.Tk):
     def __init__(self, start_in_background: bool = False) -> None:
@@ -55,12 +499,13 @@ class LumiNoxeClientApp(tk.Tk):
         self._tunnel: EmbeddedTunnelClient | None = None
         self._tray_icon: pystray.Icon | None = None
         self._hdr: tk.Frame | None = None
-        self._nb: ttk.Notebook | None = None
+        self._nb: _SegmentedTabHost | None = None
         self._last_status: dict | None = None
+        self._main_canvas: tk.Canvas | None = None
 
-        self.geometry("780x740")
-        self.minsize(720, 650)
-        self.configure(bg="#f3f5f9")
+        self.geometry("790x760")
+        self.minsize(730, 660)
+        self.configure(bg=PALETTE["PAPER"])
         try:
             ico = resource_path("assets/app.ico")
             if ico.exists():
@@ -68,6 +513,7 @@ class LumiNoxeClientApp(tk.Tk):
         except Exception:
             pass
 
+        self._icons = _make_icons()
         self._configure_styles()
         self._build_all_ui(self._cfg, active_tab=0)
         self._log_startup()
@@ -92,15 +538,13 @@ class LumiNoxeClientApp(tk.Tk):
         except Exception:
             pass
         self.option_add("*Font", ("Microsoft YaHei UI", 9))
-        s.configure("TFrame", background="#f3f5f9")
-        s.configure("Card.TLabelframe", background="#ffffff", relief="solid", borderwidth=1)
-        s.configure("Card.TLabelframe.Label", background="#ffffff", foreground="#1e3a5f", font=("Microsoft YaHei UI", 10, "bold"))
-        s.configure("Inner.TFrame", background="#ffffff")
-        s.configure("Card.TLabel", background="#ffffff", foreground="#1f2937")
-        s.configure("Hint.TLabel", background="#ffffff", foreground="#6b7280", font=("Microsoft YaHei UI", 8))
-        s.configure("Card.TCheckbutton", background="#ffffff", foreground="#1f2937")
-        s.map("Card.TCheckbutton", foreground=[("disabled", "#9ca3af")])
-        s.configure("TNotebook.Tab", padding=(14, 6), font=("Microsoft YaHei UI", 9, "bold"))
+        s.configure("TFrame", background=PALETTE["PAPER"])
+        s.configure("Inner.TFrame", background=PALETTE["CARD"])
+        s.configure("Card.TLabel", background=PALETTE["CARD"], foreground=PALETTE["INK"])
+        s.configure("Hint.TLabel", background=PALETTE["CARD"], foreground=PALETTE["MUTED"], font=("Microsoft YaHei UI", 8))
+        s.configure("Card.TCheckbutton", background=PALETTE["CARD"], foreground=PALETTE["INK"])
+        s.map("Card.TCheckbutton", foreground=[("disabled", PALETTE["MUTED"])])
+        s.configure("Log.TRadiobutton", background=PALETTE["PAPER"], foreground=PALETTE["INK"], font=("Microsoft YaHei UI", 9, "bold"))
 
     def _build_all_ui(self, cfg: ClientConfig, active_tab: int = 0) -> None:
         self.title(f"{self._t('app_name')} v{__version__}")
@@ -115,7 +559,7 @@ class LumiNoxeClientApp(tk.Tk):
         self._load_to_ui(cfg)
         if self._adv_open:
             self._adv_btn.configure(text=self._t("adv_open"))
-            self._adv_card.pack(fill="x", padx=12, pady=(2, 12))
+            self._adv_card.pack(fill="x", padx=14, pady=(2, 12))
         self._refresh_assigned_banner()
         self._switch_log()
         if self._last_status:
@@ -127,7 +571,14 @@ class LumiNoxeClientApp(tk.Tk):
                 pass
 
     def _open_lang_menu(self) -> None:
-        menu = tk.Menu(self, tearoff=0, bg="#142238", fg="#e2eeff", activebackground="#2563eb", activeforeground="#ffffff")
+        menu = tk.Menu(
+            self,
+            tearoff=0,
+            bg=PALETTE["CARD"],
+            fg=PALETTE["INK"],
+            activebackground=PALETTE["PEACH"],
+            activeforeground=PALETTE["RUST"],
+        )
         for code in SUPPORTED_LANGS:
             short_txt, full_name = LANG_META[code]
             prefix = "✓ " if code == self._lang else "   "
@@ -136,7 +587,7 @@ class LumiNoxeClientApp(tk.Tk):
                 command=lambda c=code: self._switch_language(c),
             )
         x = self._lang_btn.winfo_rootx()
-        y = self._lang_btn.winfo_rooty() + self._lang_btn.winfo_height() + 2
+        y = self._lang_btn.winfo_rooty() + self._lang_btn.winfo_height() + 4
         menu.tk_popup(x, y)
 
     def _switch_language(self, code: str) -> None:
@@ -171,7 +622,7 @@ class LumiNoxeClientApp(tk.Tk):
     def _start_tray(self) -> None:
         try:
             ico_path = resource_path("assets/app.ico")
-            img = Image.open(ico_path) if ico_path.exists() else Image.new("RGB", (64, 64), "#2563eb")
+            img = Image.open(ico_path) if ico_path.exists() else Image.new("RGB", (64, 64), PALETTE["CLAY"])
             self._tray_icon = pystray.Icon("LumiNoxeClient", img, self._t("app_name"), self._build_tray_menu())
             threading.Thread(target=self._tray_icon.run, name="lp-tray", daemon=True).start()
         except Exception as exc:
@@ -212,7 +663,6 @@ class LumiNoxeClientApp(tk.Tk):
             if ans is None:
                 return
             if ans is False:
-                # User chose to also stop the background SYSTEM service
                 if is_admin():
                     stop_system_boot_service_runtime(cfg, lambda _m: None)
                 else:
@@ -252,75 +702,110 @@ class LumiNoxeClientApp(tk.Tk):
             pass
         self.destroy()
 
-    # -------------------- Header --------------------
+    # -------------------- Header (Warm Paper + Sunshine Sun + Pill Badges) --------------------
     def _build_header(self) -> None:
-        hdr = tk.Frame(self, bg="#142238", height=78)
-        hdr.pack(fill="x", side="top")
+        hdr = tk.Frame(self, bg=PALETTE["PAPER"], height=82)
+        hdr.pack(fill="x", side="top", padx=14, pady=(10, 4))
         hdr.pack_propagate(False)
         self._hdr = hdr
 
-        left = tk.Frame(hdr, bg="#142238")
-        left.pack(side="left", padx=18, pady=12)
-        tk.Label(left, text=self._t("app_name"), bg="#142238", fg="#ffffff", font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w")
-        tk.Label(left, text=self._t("header_sub"), bg="#142238", fg="#9fb4d3", font=("Microsoft YaHei UI", 8)).pack(anchor="w")
+        left = tk.Frame(hdr, bg=PALETTE["PAPER"])
+        left.pack(side="left", pady=4)
+        tk.Label(left, image=self._icons["sunshine"], bg=PALETTE["PAPER"]).pack(side="left", padx=(0, 10))
+        title_col = tk.Frame(left, bg=PALETTE["PAPER"])
+        title_col.pack(side="left")
+        tk.Label(
+            title_col,
+            text=self._t("app_name"),
+            bg=PALETTE["PAPER"],
+            fg=PALETTE["INK"],
+            font=("Georgia", 16, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            title_col,
+            text=self._t("header_sub"),
+            bg=PALETTE["PAPER"],
+            fg=PALETTE["MUTED"],
+            font=("Microsoft YaHei UI", 8),
+        ).pack(anchor="w")
 
-        right = tk.Frame(hdr, bg="#142238")
-        right.pack(side="right", padx=16, pady=10)
+        right = tk.Frame(hdr, bg=PALETTE["PAPER"])
+        right.pack(side="right", pady=2)
 
-        top_row = tk.Frame(right, bg="#142238")
+        top_row = tk.Frame(right, bg=PALETTE["PAPER"])
         top_row.pack(anchor="e")
 
-        # Top-right square boxed text language selector ([简] / [繁] / [EN] / [日])
         short_lang, _ = LANG_META.get(self._lang, ("EN", "English"))
-        lang_box = tk.Frame(top_row, bg="#4b6ea8", padx=1, pady=1)
-        lang_box.pack(side="right", padx=(8, 0))
-        self._lang_btn = tk.Button(
-            lang_box,
-            text=short_lang,
-            command=self._open_lang_menu,
-            bg="#1a2f52",
-            fg="#ffffff",
-            activebackground="#2563eb",
-            activeforeground="#ffffff",
-            relief="flat",
-            width=3,
-            pady=1,
-            cursor="hand2",
-            font=("Microsoft YaHei UI", 9, "bold"),
+        self._lang_btn = PillButton(
+            top_row,
+            short_lang,
+            self._open_lang_menu,
+            bg=PALETTE["OAT"],
+            hover_bg=PALETTE["OAT_HOVER"],
+            fg=PALETTE["INK"],
+            border=PALETTE["LINE"],
+            height=26,
+            radius=9,
+            width=46,
+            font=("Microsoft YaHei UI", 8, "bold"),
         )
-        self._lang_btn.pack()
+        self._lang_btn.pack(side="right", padx=(6, 0))
 
         if is_admin():
-            tk.Label(top_row, text=self._t("perm_admin"), bg="#1b3c2d", fg="#6ee7b7", padx=8, pady=2, font=("Microsoft YaHei UI", 8, "bold")).pack(side="right")
-        else:
-            tk.Button(
-                top_row, text=self._t("btn_elevate"), command=self._on_elevate,
-                bg="#2563eb", fg="#fff", relief="flat", padx=8, pady=1, cursor="hand2", font=("Microsoft YaHei UI", 8),
+            PillBadge(
+                top_row,
+                self._t("perm_admin"),
+                PALETTE["SAGE"],
+                PALETTE["GREEN"],
+                height=26,
+                font=("Microsoft YaHei UI", 8, "bold"),
             ).pack(side="right")
-            tk.Label(top_row, text=self._t("perm_user"), bg="#422c17", fg="#fbbf24", padx=8, pady=2, font=("Microsoft YaHei UI", 8, "bold")).pack(side="right", padx=(0, 6))
+        else:
+            PillButton(
+                top_row,
+                self._t("btn_elevate"),
+                self._on_elevate,
+                bg=PALETTE["CLAY"],
+                hover_bg=PALETTE["CLAY_HOVER"],
+                fg=PALETTE["WHITE"],
+                border=None,
+                icon=self._icons["shield_white"],
+                height=26,
+                radius=9,
+                pad_x=10,
+                font=("Microsoft YaHei UI", 8, "bold"),
+            ).pack(side="right")
+            PillBadge(
+                top_row,
+                self._t("perm_user"),
+                PALETTE["PEACH"],
+                PALETTE["RUST"],
+                height=26,
+                font=("Microsoft YaHei UI", 8, "bold"),
+            ).pack(side="right", padx=(0, 6))
 
-        self._busy_lbl = tk.Label(top_row, text="", bg="#142238", fg="#93c5fd", font=("Microsoft YaHei UI", 8, "bold"))
+        self._busy_lbl = tk.Label(top_row, text="", bg=PALETTE["PAPER"], fg=PALETTE["RUST"], font=("Microsoft YaHei UI", 8, "bold"))
         self._busy_lbl.pack(side="right", padx=(0, 8))
 
-        pills = tk.Frame(right, bg="#142238")
+        pills = tk.Frame(right, bg=PALETTE["PAPER"])
         pills.pack(anchor="e", pady=(6, 0))
         self._p_sun = self._pill(pills, f"{self._t('pill_sun')}: ...")
         self._p_web = self._pill(pills, f"{self._t('pill_web')}: ...")
         self._p_tun = self._pill(pills, f"{self._t('pill_tun')}: {self._t('st_not_started')}")
 
-    def _pill(self, parent: tk.Widget, text: str) -> tk.Label:
-        l = tk.Label(parent, text=text, bg="#223554", fg="#cbd5e1", padx=7, pady=2, font=("Microsoft YaHei UI", 8))
-        l.pack(side="left", padx=(5, 0))
-        return l
+    def _pill(self, parent: tk.Widget, text: str) -> PillBadge:
+        b = PillBadge(parent, text, PALETTE["OAT"], PALETTE["MUTED"], PALETTE["LINE"], height=23, min_width=86)
+        b.pack(side="left", padx=(6, 0))
+        return b
 
-    # -------------------- Tabs --------------------
+    # -------------------- Segmented Tabs --------------------
     def _build_tabs(self) -> None:
-        self._nb = ttk.Notebook(self)
-        self._nb.pack(fill="both", expand=True, padx=12, pady=10)
+        self._nb = _SegmentedTabHost(self)
+        self._nb.pack(fill="both", expand=True)
 
-        self._t_main = ttk.Frame(self._nb)
-        self._t_svc = ttk.Frame(self._nb)
-        self._t_log = ttk.Frame(self._nb)
+        self._t_main = tk.Frame(self._nb._slot, bg=PALETTE["PAPER"])
+        self._t_svc = tk.Frame(self._nb._slot, bg=PALETTE["PAPER"])
+        self._t_log = tk.Frame(self._nb._slot, bg=PALETTE["PAPER"])
         self._nb.add(self._t_main, text=self._t("tab_setup"))
         self._nb.add(self._t_svc, text=self._t("tab_svc"))
         self._nb.add(self._t_log, text=self._t("tab_log"))
@@ -331,33 +816,111 @@ class LumiNoxeClientApp(tk.Tk):
 
     # -------------------- Tab 1: Minimal Setup --------------------
     def _build_main_tab(self) -> None:
-        bar = tk.Frame(self._t_main, bg="#e8edf5", height=54)
-        bar.pack(fill="x", side="bottom")
+        bar_outer = tk.Frame(self._t_main, bg=PALETTE["LINE"], height=62)
+        bar_outer.pack(fill="x", side="bottom")
+        bar_outer.pack_propagate(False)
+        bar = tk.Frame(bar_outer, bg=PALETTE["OAT"], height=61)
+        bar.pack(fill="both", expand=True, pady=(1, 0))
         bar.pack_propagate(False)
 
-        self._btn_go = tk.Button(
-            bar, text=self._t("btn_go"), command=lambda: self._start_deploy(extract=True),
-            bg="#2563eb", fg="#fff", activebackground="#1d4ed8", activeforeground="#fff",
-            relief="flat", padx=18, pady=7, cursor="hand2", font=("Microsoft YaHei UI", 9, "bold"),
+        self._btn_go = PillButton(
+            bar,
+            self._t("btn_go"),
+            lambda: self._start_deploy(extract=True),
+            bg=PALETTE["CLAY"],
+            hover_bg=PALETTE["CLAY_HOVER"],
+            fg=PALETTE["WHITE"],
+            border=None,
+            icon=self._icons["bolt_white"],
+            height=38,
+            radius=11,
+            font=("Microsoft YaHei UI", 9, "bold"),
         )
-        self._btn_go.pack(side="left", padx=(14, 8), pady=9)
+        self._btn_go.pack(side="left", padx=(14, 6), pady=11)
 
-        self._btn_upd = ttk.Button(bar, text=self._t("btn_upd"), command=lambda: self._start_deploy(extract=False))
-        self._btn_upd.pack(side="left", padx=4, pady=9)
+        self._btn_upd = PillButton(
+            bar,
+            self._t("btn_upd"),
+            lambda: self._start_deploy(extract=False),
+            bg=PALETTE["CARD"],
+            hover_bg=PALETTE["CARD_HOVER"],
+            fg=PALETTE["INK"],
+            border=PALETTE["LINE"],
+            icon=self._icons["refresh_ink"],
+            height=36,
+            radius=10,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        )
+        self._btn_upd.pack(side="left", padx=4, pady=12)
 
-        ttk.Button(bar, text=self._t("btn_save"), command=self._on_save).pack(side="left", padx=4, pady=9)
-        ttk.Button(bar, text="🩺 网络穿透诊断", command=self._open_net_diag_dialog).pack(side="left", padx=4, pady=9)
-        ttk.Button(bar, text=self._t("btn_quit"), command=self._quit_app).pack(side="right", padx=(4, 12), pady=9)
-        tk.Label(bar, text=self._t("lbl_cfg_file", name=config_file_path().name), bg="#e8edf5", fg="#475569", font=("Microsoft YaHei UI", 8)).pack(side="right", padx=6)
+        PillButton(
+            bar,
+            self._t("btn_save"),
+            self._on_save,
+            bg=PALETTE["CARD"],
+            hover_bg=PALETTE["CARD_HOVER"],
+            fg=PALETTE["INK"],
+            border=PALETTE["LINE"],
+            icon=self._icons["check_ink"],
+            height=36,
+            radius=10,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="left", padx=4, pady=12)
 
-        canvas = tk.Canvas(self._t_main, bg="#f3f5f9", highlightthickness=0)
+        PillButton(
+            bar,
+            "网络穿透诊断",
+            self._open_net_diag_dialog,
+            bg=PALETTE["CARD"],
+            hover_bg=PALETTE["CARD_HOVER"],
+            fg=PALETTE["INK"],
+            border=PALETTE["LINE"],
+            icon=self._icons["diag_ink"],
+            height=36,
+            radius=10,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="left", padx=4, pady=12)
+
+        PillButton(
+            bar,
+            self._t("btn_quit"),
+            self._quit_app,
+            bg=PALETTE["RED_BG"],
+            hover_bg=PALETTE["RED_HOVER"],
+            fg=PALETTE["RED"],
+            border=PALETTE["RED_BORDER"],
+            icon=self._icons["exit_red"],
+            height=36,
+            radius=10,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="right", padx=(4, 14), pady=12)
+
+        tk.Label(
+            bar,
+            text=self._t("lbl_cfg_file", name=config_file_path().name),
+            bg=PALETTE["OAT"],
+            fg=PALETTE["MUTED"],
+            font=("Microsoft YaHei UI", 8),
+        ).pack(side="right", padx=6)
+
+        canvas = tk.Canvas(self._t_main, bg=PALETTE["PAPER"], highlightthickness=0)
+        self._main_canvas = canvas
         vsb = ttk.Scrollbar(self._t_main, orient="vertical", command=canvas.yview)
-        body = ttk.Frame(canvas)
-        body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        body = tk.Frame(canvas, bg=PALETTE["PAPER"])
+        body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         wid = canvas.create_window((0, 0), window=body, anchor="nw")
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(wid, width=e.width))
         canvas.configure(yscrollcommand=vsb.set)
-        canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"))
+
+        def _on_wheel(e) -> None:
+            try:
+                if canvas.winfo_exists():
+                    canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+            except tk.TclError:
+                pass
+
+        canvas.bind("<MouseWheel>", _on_wheel)
+        body.bind("<MouseWheel>", _on_wheel)
         canvas.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
 
@@ -371,13 +934,12 @@ class LumiNoxeClientApp(tk.Tk):
         self._field_pair(c2, 0, self._t("lbl_sun_user"), "sunshine_user", self._t("lbl_sun_pass"), "sunshine_pass", self._t("hint_sun", sun_web=sun_web))
         self._build_pw_strength_row(c2, row=3)
 
-        # Prominent Startup & SYSTEM Lock-Screen Control card directly on Home Page
         c3 = self._card(body, self._t("card_boot"))
-        boot_box = ttk.Frame(c3, style="Inner.TFrame")
-        boot_box.grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(6, 8))
+        boot_box = tk.Frame(c3, bg=PALETTE["CARD"])
+        boot_box.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(4, 10))
         boot_box.columnconfigure(0, weight=1)
 
-        r_auto = ttk.Frame(boot_box, style="Inner.TFrame")
+        r_auto = tk.Frame(boot_box, bg=PALETTE["CARD"])
         r_auto.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         v_auto = tk.BooleanVar()
         self._vars["register_autostart"] = v_auto
@@ -389,7 +951,7 @@ class LumiNoxeClientApp(tk.Tk):
             style="Card.TCheckbutton",
         ).pack(side="left", anchor="w")
 
-        r_sys = ttk.Frame(boot_box, style="Inner.TFrame")
+        r_sys = tk.Frame(boot_box, bg=PALETTE["CARD"])
         r_sys.grid(row=1, column=0, sticky="ew", pady=(0, 3))
         v_sys = tk.BooleanVar()
         self._vars["system_boot_service"] = v_sys
@@ -402,14 +964,14 @@ class LumiNoxeClientApp(tk.Tk):
             state=("normal" if is_admin() else "disabled"),
         )
         self._chk_sys_btn.pack(side="left", anchor="w")
-        self._sys_badge = tk.Label(
+        self._sys_badge = PillBadge(
             r_sys,
-            text=self._t("sys_badge_off"),
-            bg="#e5e7eb",
-            fg="#475569",
-            padx=8,
-            pady=1,
-            font=("Microsoft YaHei UI", 8, "bold"),
+            self._t("sys_badge_off"),
+            PALETTE["OAT"],
+            PALETTE["MUTED"],
+            PALETTE["LINE"],
+            height=22,
+            min_width=78,
         )
         self._sys_badge.pack(side="right", padx=(8, 0))
 
@@ -421,127 +983,247 @@ class LumiNoxeClientApp(tk.Tk):
             justify="left",
         ).grid(row=2, column=0, sticky="w", padx=(22, 0), pady=(0, 2))
 
-        self._banner_frame = tk.Frame(body, bg="#eef6ff", highlightbackground="#bfdbfe", highlightthickness=1)
-        self._banner_frame.pack(fill="x", padx=12, pady=(6, 4))
-        self._banner_lbl = tk.Label(self._banner_frame, text="", bg="#eef6ff", fg="#1e3a8a", justify="left", anchor="w", padx=12, pady=8, font=("Microsoft YaHei UI", 8))
+        self._banner_frame = tk.Frame(
+            body,
+            bg=PALETTE["PEACH"],
+            highlightbackground="#E6CFC2",
+            highlightthickness=1,
+        )
+        self._banner_frame.pack(fill="x", padx=14, pady=(6, 4))
+        self._banner_lbl = tk.Label(
+            self._banner_frame,
+            text="",
+            bg=PALETTE["PEACH"],
+            fg=PALETTE["INK"],
+            justify="left",
+            anchor="w",
+            padx=12,
+            pady=8,
+            font=("Microsoft YaHei UI", 8),
+        )
         self._banner_lbl.pack(side="left", fill="x", expand=True)
-        banner_btns = tk.Frame(self._banner_frame, bg="#eef6ff")
-        banner_btns.pack(side="right", padx=10, pady=6)
-        self._btn_open_remote = ttk.Button(banner_btns, text=self._t("btn_open_portal"), command=self._open_portal)
-        self._btn_open_remote.pack(fill="x", pady=(0, 4))
-        ttk.Button(banner_btns, text=self._t("btn_copy_sun"), command=self._copy_sunshine_url).pack(fill="x")
+        banner_btns = tk.Frame(self._banner_frame, bg=PALETTE["PEACH"])
+        banner_btns.pack(side="right", padx=10, pady=8)
+        self._btn_open_remote = PillButton(
+            banner_btns,
+            self._t("btn_open_portal"),
+            self._open_portal,
+            bg=PALETTE["CLAY"],
+            hover_bg=PALETTE["CLAY_HOVER"],
+            fg=PALETTE["WHITE"],
+            border=None,
+            icon=self._icons["globe_white"],
+            height=30,
+            radius=9,
+            pad_x=12,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        )
+        self._btn_open_remote.pack(fill="x", pady=(0, 5))
+        PillButton(
+            banner_btns,
+            self._t("btn_copy_sun"),
+            self._copy_sunshine_url,
+            bg=PALETTE["CARD"],
+            hover_bg=PALETTE["CARD_HOVER"],
+            fg=PALETTE["INK"],
+            border=PALETTE["LINE"],
+            icon=self._icons["copy_ink"],
+            height=30,
+            radius=9,
+            pad_x=12,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(fill="x")
 
-        adv_hdr = ttk.Frame(body)
-        adv_hdr.pack(fill="x", padx=12, pady=(8, 2))
-        self._adv_btn = ttk.Button(adv_hdr, text=self._t("adv_closed"), command=self._toggle_advanced)
+        adv_hdr = tk.Frame(body, bg=PALETTE["PAPER"])
+        adv_hdr.pack(fill="x", padx=14, pady=(8, 4))
+        self._adv_btn = PillButton(
+            adv_hdr,
+            self._t("adv_closed"),
+            self._toggle_advanced,
+            bg=PALETTE["OAT"],
+            hover_bg=PALETTE["OAT_HOVER"],
+            fg=PALETTE["INK"],
+            border=PALETTE["LINE"],
+            height=30,
+            radius=9,
+            pad_x=14,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        )
         self._adv_btn.pack(side="left")
 
-        self._adv_card = ttk.LabelFrame(body, text=self._t("adv_card"), style="Card.TLabelframe")
+        self._adv_card = self._card(body, self._t("adv_card"), pack_now=False)
         self._adv_card.columnconfigure(1, weight=1)
 
-        r_dir = ttk.Frame(self._adv_card, style="Inner.TFrame")
-        r_dir.grid(row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(8, 4))
+        r_dir = tk.Frame(self._adv_card, bg=PALETTE["CARD"])
+        r_dir.grid(row=1, column=0, columnspan=3, sticky="ew", padx=12, pady=(4, 4))
         ttk.Label(r_dir, text=self._t("lbl_install_dir"), style="Card.TLabel", width=16, anchor="e").pack(side="left", padx=(0, 6))
         v_dir = tk.StringVar()
         self._vars["install_dir"] = v_dir
-        ttk.Entry(r_dir, textvariable=v_dir).pack(side="left", fill="x", expand=True, padx=(0, 6))
-        ttk.Button(r_dir, text=self._t("btn_browse"), command=self._browse_dir).pack(side="left")
+        self._warm_entry(r_dir, textvariable=v_dir).pack(side="left", fill="x", expand=True, padx=(0, 6), ipady=3)
+        PillButton(
+            r_dir,
+            self._t("btn_browse"),
+            self._browse_dir,
+            bg=PALETTE["OAT"],
+            hover_bg=PALETTE["OAT_HOVER"],
+            fg=PALETTE["INK"],
+            border=PALETTE["LINE"],
+            height=28,
+            radius=8,
+            pad_x=10,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="left")
 
-        r_port = ttk.Frame(self._adv_card, style="Inner.TFrame")
-        r_port.grid(row=1, column=0, columnspan=3, sticky="ew", padx=10, pady=4)
+        r_port = tk.Frame(self._adv_card, bg=PALETTE["CARD"])
+        r_port.grid(row=2, column=0, columnspan=3, sticky="ew", padx=12, pady=4)
         ttk.Label(r_port, text=self._t("lbl_web_port"), style="Card.TLabel", width=16, anchor="e").pack(side="left", padx=(0, 6))
         v_port = tk.StringVar()
         self._vars["web_port"] = v_port
-        ttk.Entry(r_port, textvariable=v_port, width=12).pack(side="left")
+        self._warm_entry(r_port, textvariable=v_port, width=12).pack(side="left", ipady=3)
         ttk.Label(r_port, text=self._t("hint_web_port"), style="Hint.TLabel").pack(side="left", padx=8)
 
-        chks = ttk.Frame(self._adv_card, style="Inner.TFrame")
-        chks.grid(row=2, column=0, columnspan=3, sticky="w", padx=14, pady=(4, 10))
+        chks = tk.Frame(self._adv_card, bg=PALETTE["CARD"])
+        chks.grid(row=3, column=0, columnspan=3, sticky="w", padx=14, pady=(4, 10))
         self._chk(chks, self._t("chk_noproxy"), "disable_system_proxy").pack(anchor="w", pady=2)
         self._chk(chks, self._t("chk_autopair"), "auto_pair").pack(anchor="w", pady=2)
         self._chk(chks, self._t("chk_suncreds"), "update_sunshine_creds").pack(anchor="w", pady=2)
         self._chk(chks, self._t("chk_resetmw"), "reset_mw_data").pack(anchor="w", pady=2)
         self._chk(chks, self._t("chk_tls"), "insecure_tls").pack(anchor="w", pady=2)
 
-    def _card(self, parent: tk.Widget, title: str) -> ttk.LabelFrame:
-        lf = ttk.LabelFrame(parent, text=f" {title} ", style="Card.TLabelframe")
-        lf.pack(fill="x", padx=12, pady=(8, 4))
-        lf.columnconfigure(1, weight=1)
-        return lf
+    def _warm_entry(self, parent: tk.Widget, **kw) -> tk.Entry:
+        return tk.Entry(
+            parent,
+            bg=PALETTE["PAPER"],
+            fg=PALETTE["INK"],
+            insertbackground=PALETTE["INK"],
+            relief="flat",
+            highlightbackground=PALETTE["LINE"],
+            highlightcolor=PALETTE["CLAY"],
+            highlightthickness=1,
+            font=("Microsoft YaHei UI", 9),
+            **kw,
+        )
 
-    def _field(self, parent: ttk.LabelFrame, row: int, label: str, key: str, hint: str, is_pw: bool = False) -> None:
-        r = row * 2
-        ttk.Label(parent, text=f"{label}:", style="Card.TLabel", width=21, anchor="e").grid(row=r, column=0, sticky="e", padx=(10, 6), pady=(7, 0))
+    def _card(self, parent: tk.Widget, title: str, *, pack_now: bool = True) -> tk.Frame:
+        card = tk.Frame(
+            parent,
+            bg=PALETTE["CARD"],
+            highlightbackground=PALETTE["LINE"],
+            highlightthickness=1,
+            padx=4,
+            pady=6,
+        )
+        if pack_now:
+            card.pack(fill="x", padx=14, pady=(6, 4))
+        card.columnconfigure(1, weight=1)
+        hdr = tk.Frame(card, bg=PALETTE["CARD"])
+        hdr.grid(row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(4, 4))
+        tk.Label(
+            hdr,
+            text=title,
+            bg=PALETTE["CARD"],
+            fg=PALETTE["INK"],
+            font=("Microsoft YaHei UI", 10, "bold"),
+        ).pack(side="left")
+        return card
+
+    def _field(self, parent: tk.Frame, row: int, label: str, key: str, hint: str, is_pw: bool = False) -> None:
+        r = row * 2 + 1
+        ttk.Label(parent, text=f"{label}:", style="Card.TLabel", width=21, anchor="e").grid(row=r, column=0, sticky="e", padx=(10, 6), pady=(6, 0))
         v = tk.StringVar()
         self._vars[key] = v
-        box = ttk.Frame(parent, style="Inner.TFrame")
-        box.grid(row=r, column=1, sticky="ew", padx=(0, 12), pady=(7, 0))
-        e = ttk.Entry(box, textvariable=v, show="●" if is_pw else "")
-        e.pack(side="left", fill="x", expand=True)
+        box = tk.Frame(parent, bg=PALETTE["CARD"])
+        box.grid(row=r, column=1, sticky="ew", padx=(0, 12), pady=(6, 0))
+        e = self._warm_entry(box, textvariable=v, show="●" if is_pw else "")
+        e.pack(side="left", fill="x", expand=True, ipady=4)
         if is_pw:
             sh = tk.BooleanVar(value=False)
-            ttk.Button(box, text=self._t("btn_show"), width=3, command=lambda ent=e, fl=sh: (fl.set(not fl.get()), ent.configure(show="" if fl.get() else "●"))).pack(side="left", padx=(4, 0))
-        ttk.Label(parent, text=hint, style="Hint.TLabel", wraplength=520, justify="left").grid(row=r + 1, column=1, sticky="w", padx=(0, 12), pady=(0, 4))
+            PillButton(
+                box,
+                self._t("btn_show"),
+                lambda ent=e, fl=sh: (fl.set(not fl.get()), ent.configure(show="" if fl.get() else "●")),
+                bg=PALETTE["OAT"],
+                hover_bg=PALETTE["OAT_HOVER"],
+                fg=PALETTE["INK"],
+                border=PALETTE["LINE"],
+                height=26,
+                radius=7,
+                width=42,
+                font=("Microsoft YaHei UI", 8, "bold"),
+            ).pack(side="left", padx=(6, 0))
+        ttk.Label(parent, text=hint, style="Hint.TLabel", wraplength=520, justify="left").grid(row=r + 1, column=1, sticky="w", padx=(0, 12), pady=(2, 4))
 
-    def _field_pair(self, parent: ttk.LabelFrame, row: int, lbl1: str, k1: str, lbl2: str, k2: str, hint: str) -> None:
+    def _field_pair(self, parent: tk.Frame, row: int, lbl1: str, k1: str, lbl2: str, k2: str, hint: str) -> None:
         r = row * 2 + 1
-        wrap = ttk.Frame(parent, style="Inner.TFrame")
-        wrap.grid(row=r, column=0, columnspan=2, sticky="ew", padx=10, pady=(7, 0))
+        wrap = tk.Frame(parent, bg=PALETTE["CARD"])
+        wrap.grid(row=r, column=0, columnspan=2, sticky="ew", padx=10, pady=(6, 0))
         wrap.columnconfigure(1, weight=1)
         wrap.columnconfigure(3, weight=1)
 
         ttk.Label(wrap, text=f"{lbl1}:", style="Card.TLabel", width=18, anchor="e").grid(row=0, column=0, sticky="e", padx=(0, 6))
         v1 = tk.StringVar()
         self._vars[k1] = v1
-        ttk.Entry(wrap, textvariable=v1).grid(row=0, column=1, sticky="ew", padx=(0, 12))
+        self._warm_entry(wrap, textvariable=v1).grid(row=0, column=1, sticky="ew", padx=(0, 12), ipady=4)
 
         ttk.Label(wrap, text=f"{lbl2}:", style="Card.TLabel", width=16, anchor="e").grid(row=0, column=2, sticky="e", padx=(0, 6))
         v2 = tk.StringVar()
         self._vars[k2] = v2
-        pw_box = ttk.Frame(wrap, style="Inner.TFrame")
+        pw_box = tk.Frame(wrap, bg=PALETTE["CARD"])
         pw_box.grid(row=0, column=3, sticky="ew")
-        e2 = ttk.Entry(pw_box, textvariable=v2, show="●")
-        e2.pack(side="left", fill="x", expand=True)
+        e2 = self._warm_entry(pw_box, textvariable=v2, show="●")
+        e2.pack(side="left", fill="x", expand=True, ipady=4)
         sh = tk.BooleanVar(value=False)
-        ttk.Button(pw_box, text=self._t("btn_show"), width=3, command=lambda ent=e2, fl=sh: (fl.set(not fl.get()), ent.configure(show="" if fl.get() else "●"))).pack(side="left", padx=(4, 0))
+        PillButton(
+            pw_box,
+            self._t("btn_show"),
+            lambda ent=e2, fl=sh: (fl.set(not fl.get()), ent.configure(show="" if fl.get() else "●")),
+            bg=PALETTE["OAT"],
+            hover_bg=PALETTE["OAT_HOVER"],
+            fg=PALETTE["INK"],
+            border=PALETTE["LINE"],
+            height=26,
+            radius=7,
+            width=42,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="left", padx=(6, 0))
 
         ttk.Label(parent, text=hint, style="Hint.TLabel", wraplength=640, justify="left").grid(row=r + 1, column=0, columnspan=2, sticky="w", padx=12, pady=(2, 4))
 
-    def _build_pw_strength_row(self, parent: ttk.LabelFrame, row: int) -> None:
-        box = tk.Frame(parent, bg="#f8fafc", highlightbackground="#e2e8f0", highlightthickness=1, padx=10, pady=6)
-        box.grid(row=row, column=0, columnspan=2, sticky="ew", padx=12, pady=(2, 6))
+    def _build_pw_strength_row(self, parent: tk.Frame, row: int) -> None:
+        box = tk.Frame(parent, bg=PALETTE["PAPER"], highlightbackground=PALETTE["LINE"], highlightthickness=1, padx=10, pady=6)
+        box.grid(row=row, column=0, columnspan=2, sticky="ew", padx=12, pady=(4, 6))
 
-        top = tk.Frame(box, bg="#f8fafc")
+        top = tk.Frame(box, bg=PALETTE["PAPER"])
         top.pack(fill="x")
-        tk.Label(top, text=self._t("pw_str_label"), bg="#f8fafc", fg="#475569", font=("Microsoft YaHei UI", 8)).pack(side="left")
-        self._pw_lvl_lbl = tk.Label(top, text=self._t("pw_str_empty"), bg="#f8fafc", fg="#64748b", font=("Microsoft YaHei UI", 8, "bold"))
+        tk.Label(top, text=self._t("pw_str_label"), bg=PALETTE["PAPER"], fg=PALETTE["MUTED"], font=("Microsoft YaHei UI", 8)).pack(side="left")
+        self._pw_lvl_lbl = tk.Label(top, text=self._t("pw_str_empty"), bg=PALETTE["PAPER"], fg=PALETTE["MUTED"], font=("Microsoft YaHei UI", 8, "bold"))
         self._pw_lvl_lbl.pack(side="left")
 
-        bars_wrap = tk.Frame(top, bg="#f8fafc")
+        bars_wrap = tk.Frame(top, bg=PALETTE["PAPER"])
         bars_wrap.pack(side="right")
         self._pw_bars: list[tk.Frame] = []
         for _ in range(4):
-            seg = tk.Frame(bars_wrap, bg="#cbd5e1", width=34, height=6)
+            seg = tk.Frame(bars_wrap, bg=PALETTE["LINE"], width=34, height=6)
             seg.pack(side="left", padx=2)
             seg.pack_propagate(False)
             self._pw_bars.append(seg)
 
-        rules = tk.Frame(box, bg="#f8fafc")
+        rules = tk.Frame(box, bg=PALETTE["PAPER"])
         rules.pack(fill="x", pady=(4, 0))
-        self._pw_r_len = tk.Label(rules, text="", bg="#f8fafc", fg="#64748b", font=("Microsoft YaHei UI", 8))
+        self._pw_r_len = tk.Label(rules, text="", bg=PALETTE["PAPER"], fg=PALETTE["MUTED"], font=("Microsoft YaHei UI", 8))
         self._pw_r_len.pack(side="left", padx=(0, 12))
-        self._pw_r_up = tk.Label(rules, text="", bg="#f8fafc", fg="#64748b", font=("Microsoft YaHei UI", 8))
+        self._pw_r_up = tk.Label(rules, text="", bg=PALETTE["PAPER"], fg=PALETTE["MUTED"], font=("Microsoft YaHei UI", 8))
         self._pw_r_up.pack(side="left", padx=(0, 12))
-        self._pw_r_lo = tk.Label(rules, text="", bg="#f8fafc", fg="#64748b", font=("Microsoft YaHei UI", 8))
+        self._pw_r_lo = tk.Label(rules, text="", bg=PALETTE["PAPER"], fg=PALETTE["MUTED"], font=("Microsoft YaHei UI", 8))
         self._pw_r_lo.pack(side="left")
 
-        warn_box = tk.Frame(parent, bg="#fffbeb", highlightbackground="#fcd34d", highlightthickness=1, padx=10, pady=5)
+        warn_box = tk.Frame(parent, bg=PALETTE["PEACH"], highlightbackground="#E6C5B5", highlightthickness=1, padx=10, pady=6)
         warn_box.grid(row=row + 1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 8))
         tk.Label(
             warn_box,
             text=self._t("pw_sync_warn"),
-            bg="#fffbeb",
-            fg="#92400e",
+            bg=PALETTE["PEACH"],
+            fg=PALETTE["RUST"],
             justify="left",
             anchor="w",
             wraplength=640,
@@ -559,17 +1241,17 @@ class LumiNoxeClientApp(tk.Tk):
         pw_var = self._vars.get("sunshine_pass")
         pw = pw_var.get() if pw_var is not None else ""
         _ok, score, lvl_key, has_len, has_up, has_lo = evaluate_password_strength(pw)
-        colors = {0: "#64748b", 1: "#dc2626", 2: "#d97706", 3: "#16a34a", 4: "#059669"}
-        c = colors.get(score, "#64748b")
+        colors = {0: PALETTE["MUTED"], 1: PALETTE["RED"], 2: PALETTE["CLAY"], 3: PALETTE["GREEN"], 4: PALETTE["GREEN"]}
+        c = colors.get(score, PALETTE["MUTED"])
         self._pw_lvl_lbl.configure(text=self._t(lvl_key), fg=c)
         for idx, bar in enumerate(self._pw_bars):
-            bar.configure(bg=c if idx < score else "#e2e8f0")
+            bar.configure(bg=c if idx < score else PALETTE["LINE"])
 
         typed = len(pw) > 0
 
         def _set_rule(lbl: tk.Label, passed: bool, key: str) -> None:
             prefix = "✓ " if passed else "○ "
-            fg = "#15803d" if passed else ("#dc2626" if typed else "#64748b")
+            fg = PALETTE["GREEN"] if passed else (PALETTE["RED"] if typed else PALETTE["MUTED"])
             lbl.configure(text=prefix + self._t(key), fg=fg)
 
         _set_rule(self._pw_r_len, has_len, "pw_rule_len")
@@ -585,19 +1267,21 @@ class LumiNoxeClientApp(tk.Tk):
         self._adv_open = not self._adv_open
         if self._adv_open:
             self._adv_btn.configure(text=self._t("adv_open"))
-            self._adv_card.pack(fill="x", padx=12, pady=(2, 12))
+            self._adv_card.pack(fill="x", padx=14, pady=(2, 12))
         else:
             self._adv_btn.configure(text=self._t("adv_closed"))
             self._adv_card.pack_forget()
 
     # -------------------- Tab 2: Services & Tunnel --------------------
     def _build_service_tab(self) -> None:
-        wrap = ttk.Frame(self._t_svc)
-        wrap.pack(fill="both", expand=True, padx=12, pady=10)
+        wrap = tk.Frame(self._t_svc, bg=PALETTE["PAPER"])
+        wrap.pack(fill="both", expand=True, padx=14, pady=6)
 
-        sc = ttk.LabelFrame(wrap, text=self._t("svc_card"), style="Card.TLabelframe")
+        sc = tk.Frame(wrap, bg=PALETTE["CARD"], highlightbackground=PALETTE["LINE"], highlightthickness=1, padx=14, pady=12)
         sc.pack(fill="x", pady=(0, 10))
-        self._svc_lbls: dict[str, tk.Label] = {}
+        tk.Label(sc, text=self._t("svc_card"), bg=PALETTE["CARD"], fg=PALETTE["INK"], font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", pady=(0, 6))
+
+        self._svc_lbls: dict[str, PillBadge] = {}
         rows = [
             (self._t("svc_sun"), "sunshine",
              lambda: self._run_bg("Start Sunshine", lambda: self._sun_mgr.start(self._read_from_ui(), self._log)),
@@ -613,57 +1297,127 @@ class LumiNoxeClientApp(tk.Tk):
              self._restart_tunnel_btn),
         ]
         for title, key, fs, fstop, fr in rows:
-            r = ttk.Frame(sc, style="Inner.TFrame")
-            r.pack(fill="x", padx=12, pady=7)
-            ttk.Label(r, text=title, style="Card.TLabel", width=28).pack(side="left")
-            st = tk.Label(r, text=self._t("st_checking"), bg="#e5e7eb", fg="#374151", width=28, padx=6, pady=2)
-            st.pack(side="left", padx=8)
+            r = tk.Frame(sc, bg=PALETTE["CARD"])
+            r.pack(fill="x", pady=5)
+            ttk.Label(r, text=title, style="Card.TLabel", width=26).pack(side="left")
+            st = PillBadge(r, self._t("st_checking"), PALETTE["OAT"], PALETTE["MUTED"], PALETTE["LINE"], height=25, min_width=155)
+            st.pack(side="left", padx=(6, 10))
             self._svc_lbls[key] = st
-            ttk.Button(r, text=self._t("btn_start"), width=7, command=fs).pack(side="left", padx=3)
-            ttk.Button(r, text=self._t("btn_stop"), width=7, command=fstop).pack(side="left", padx=3)
-            ttk.Button(r, text=self._t("btn_restart"), width=7, command=fr).pack(side="left", padx=3)
+            PillButton(
+                r, self._t("btn_start"), fs,
+                bg=PALETTE["SAGE"], hover_bg="#D6E6D8", fg=PALETTE["GREEN"], border="#B9D2BE",
+                icon=self._icons["play_green"], height=28, radius=8, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+            ).pack(side="left", padx=3)
+            PillButton(
+                r, self._t("btn_stop"), fstop,
+                bg=PALETTE["RED_BG"], hover_bg=PALETTE["RED_HOVER"], fg=PALETTE["RED"], border=PALETTE["RED_BORDER"],
+                icon=self._icons["stop_red"], height=28, radius=8, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+            ).pack(side="left", padx=3)
+            PillButton(
+                r, self._t("btn_restart"), fr,
+                bg=PALETTE["OAT"], hover_bg=PALETTE["OAT_HOVER"], fg=PALETTE["INK"], border=PALETTE["LINE"],
+                icon=self._icons["refresh_ink"], height=28, radius=8, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+            ).pack(side="left", padx=3)
 
         sun_stream, sun_web = get_sunshine_ports(self._cfg)
-        sun_bar = tk.Frame(sc, bg="#f8fafc", highlightbackground="#dbeafe", highlightthickness=1)
-        sun_bar.pack(fill="x", padx=12, pady=(2, 10))
+        sun_bar = tk.Frame(sc, bg=PALETTE["PAPER"], highlightbackground=PALETTE["LINE"], highlightthickness=1)
+        sun_bar.pack(fill="x", pady=(8, 2))
         self._sun_port_lbl = tk.Label(
             sun_bar,
             text=self._t("sun_port_line", sun_web=sun_web, sun_stream=sun_stream),
-            bg="#f8fafc",
-            fg="#1e3a5f",
+            bg=PALETTE["PAPER"],
+            fg=PALETTE["INK"],
             anchor="w",
             padx=10,
             pady=6,
             font=("Consolas", 9),
         )
         self._sun_port_lbl.pack(side="left", fill="x", expand=True)
-        ttk.Button(sun_bar, text=self._t("btn_copy_sun"), command=self._copy_sunshine_url).pack(side="right", padx=8, pady=4)
+        PillButton(
+            sun_bar,
+            self._t("btn_copy_sun"),
+            self._copy_sunshine_url,
+            bg=PALETTE["OAT"],
+            hover_bg=PALETTE["OAT_HOVER"],
+            fg=PALETTE["INK"],
+            border=PALETTE["LINE"],
+            icon=self._icons["copy_ink"],
+            height=28,
+            radius=8,
+            pad_x=10,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="right", padx=8, pady=4)
 
-        qa = ttk.LabelFrame(wrap, text=self._t("qa_card"), style="Card.TLabelframe")
+        qa = tk.Frame(wrap, bg=PALETTE["CARD"], highlightbackground=PALETTE["LINE"], highlightthickness=1, padx=14, pady=12)
         qa.pack(fill="x")
-        qr = ttk.Frame(qa, style="Inner.TFrame")
-        qr.pack(fill="x", padx=12, pady=12)
-        ttk.Button(qr, text=self._t("btn_pair"), command=self._on_pair).pack(side="left", padx=(0, 8))
-        ttk.Button(qr, text=self._t("btn_local_web"), command=lambda: webbrowser.open(self._read_from_ui().local_web_url())).pack(side="left", padx=4)
-        ttk.Button(qr, text=self._t("btn_sun_ui"), command=lambda: webbrowser.open(f"https://localhost:{get_sunshine_ports(self._read_from_ui())[1]}")).pack(side="left", padx=4)
-        ttk.Button(qr, text=self._t("btn_clean_restart"), command=self._on_clean_and_restart_all).pack(side="left", padx=4)
-        ttk.Button(qr, text=self._t("btn_rm_autostart"), command=lambda: unregister_autostart(self._log)).pack(side="right")
+        tk.Label(qa, text=self._t("qa_card"), bg=PALETTE["CARD"], fg=PALETTE["INK"], font=("Microsoft YaHei UI", 10, "bold")).pack(anchor="w", pady=(0, 8))
+        qr = tk.Frame(qa, bg=PALETTE["CARD"])
+        qr.pack(fill="x")
+        PillButton(
+            qr, self._t("btn_pair"), self._on_pair,
+            bg=PALETTE["CLAY"], hover_bg=PALETTE["CLAY_HOVER"], fg=PALETTE["WHITE"], border=None,
+            icon=self._icons["bolt_white"], height=32, radius=9, pad_x=12, font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="left", padx=(0, 6))
+        PillButton(
+            qr, self._t("btn_local_web"), lambda: webbrowser.open(self._read_from_ui().local_web_url()),
+            bg=PALETTE["OAT"], hover_bg=PALETTE["OAT_HOVER"], fg=PALETTE["INK"], border=PALETTE["LINE"],
+            icon=self._icons["globe_ink"], height=32, radius=9, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="left", padx=4)
+        PillButton(
+            qr, self._t("btn_sun_ui"), lambda: webbrowser.open(f"https://localhost:{get_sunshine_ports(self._read_from_ui())[1]}"),
+            bg=PALETTE["OAT"], hover_bg=PALETTE["OAT_HOVER"], fg=PALETTE["INK"], border=PALETTE["LINE"],
+            icon=self._icons["pc"], height=32, radius=9, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="left", padx=4)
+        PillButton(
+            qr, self._t("btn_clean_restart"), self._on_clean_and_restart_all,
+            bg=PALETTE["PAPER"], hover_bg=PALETTE["OAT"], fg=PALETTE["INK"], border=PALETTE["LINE"],
+            icon=self._icons["refresh_ink"], height=32, radius=9, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="left", padx=4)
+        PillButton(
+            qr, self._t("btn_rm_autostart"), lambda: unregister_autostart(self._log),
+            bg=PALETTE["RED_BG"], hover_bg=PALETTE["RED_HOVER"], fg=PALETTE["RED"], border=PALETTE["RED_BORDER"],
+            height=32, radius=9, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="right")
 
     # -------------------- Tab 3: Logs --------------------
     def _build_log_tab(self) -> None:
-        top = ttk.Frame(self._t_log)
-        top.pack(fill="x", padx=12, pady=(8, 4))
+        top = tk.Frame(self._t_log, bg=PALETTE["PAPER"])
+        top.pack(fill="x", padx=14, pady=(6, 6))
         self._log_src = tk.StringVar(value="app")
-        ttk.Radiobutton(top, text=self._t("log_app"), variable=self._log_src, value="app", command=self._switch_log).pack(side="left", padx=(0, 12))
-        ttk.Radiobutton(top, text=self._t("log_sun"), variable=self._log_src, value="sun", command=self._switch_log).pack(side="left", padx=(0, 12))
-        ttk.Radiobutton(top, text=self._t("log_web"), variable=self._log_src, value="web", command=self._switch_log).pack(side="left", padx=(0, 12))
-        ttk.Radiobutton(top, text=self._t("log_sys"), variable=self._log_src, value="sys", command=self._switch_log).pack(side="left", padx=(0, 12))
-        ttk.Button(top, text=self._t("btn_clear"), command=self._clear_log).pack(side="right", padx=(6, 0))
-        ttk.Button(top, text=self._t("btn_copy"), command=self._copy_log).pack(side="right", padx=(6, 0))
-        ttk.Button(top, text=self._t("btn_refresh"), command=self._switch_log).pack(side="right")
+        ttk.Radiobutton(top, text=self._t("log_app"), variable=self._log_src, value="app", command=self._switch_log, style="Log.TRadiobutton").pack(side="left", padx=(0, 12))
+        ttk.Radiobutton(top, text=self._t("log_sun"), variable=self._log_src, value="sun", command=self._switch_log, style="Log.TRadiobutton").pack(side="left", padx=(0, 12))
+        ttk.Radiobutton(top, text=self._t("log_web"), variable=self._log_src, value="web", command=self._switch_log, style="Log.TRadiobutton").pack(side="left", padx=(0, 12))
+        ttk.Radiobutton(top, text=self._t("log_sys"), variable=self._log_src, value="sys", command=self._switch_log, style="Log.TRadiobutton").pack(side="left", padx=(0, 12))
 
-        self._log_box = scrolledtext.ScrolledText(self._t_log, font=("Consolas", 9), bg="#0b1220", fg="#e5edf7", relief="flat")
-        self._log_box.pack(fill="both", expand=True, padx=12, pady=(4, 10))
+        PillButton(
+            top, self._t("btn_clear"), self._clear_log,
+            bg=PALETTE["RED_BG"], hover_bg=PALETTE["RED_HOVER"], fg=PALETTE["RED"], border=PALETTE["RED_BORDER"],
+            icon=self._icons["trash_ink"], height=28, radius=8, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="right", padx=(6, 0))
+        PillButton(
+            top, self._t("btn_copy"), self._copy_log,
+            bg=PALETTE["OAT"], hover_bg=PALETTE["OAT_HOVER"], fg=PALETTE["INK"], border=PALETTE["LINE"],
+            icon=self._icons["copy_ink"], height=28, radius=8, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="right", padx=(6, 0))
+        PillButton(
+            top, self._t("btn_refresh"), self._switch_log,
+            bg=PALETTE["CARD"], hover_bg=PALETTE["CARD_HOVER"], fg=PALETTE["INK"], border=PALETTE["LINE"],
+            icon=self._icons["refresh_ink"], height=28, radius=8, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="right")
+
+        console_wrap = tk.Frame(self._t_log, bg=PALETTE["CONSOLE_BG"], highlightbackground=PALETTE["LINE"], highlightthickness=1)
+        console_wrap.pack(fill="both", expand=True, padx=14, pady=(2, 12))
+        self._log_box = scrolledtext.ScrolledText(
+            console_wrap,
+            font=("Consolas", 9),
+            bg=PALETTE["CONSOLE_BG"],
+            fg=PALETTE["CONSOLE_FG"],
+            insertbackground=PALETTE["CONSOLE_FG"],
+            relief="flat",
+            padx=8,
+            pady=8,
+        )
+        self._log_box.pack(fill="both", expand=True)
 
     # -------------------- Tunnel Lifecycle --------------------
     def _start_tunnel_with_cfg(self, cfg: ClientConfig) -> None:
@@ -690,12 +1444,18 @@ class LumiNoxeClientApp(tk.Tk):
     def _on_tunnel_status(self, ok: bool, detail: str) -> None:
         if self._quitting:
             return
-        self._p_tun.configure(
-            text=f"{self._t('pill_tun')}: {self._t('st_online' if ok else 'st_offline')}",
-            bg="#164e36" if ok else "#3b232a",
-            fg="#86efac" if ok else "#fca5a5",
+        self._p_tun.set_badge(
+            f"{self._t('pill_tun')}: {self._t('st_online' if ok else 'st_offline')}",
+            PALETTE["SAGE"] if ok else PALETTE["RED_BG"],
+            PALETTE["GREEN"] if ok else PALETTE["RED"],
+            None if ok else PALETTE["RED_BORDER"],
         )
-        self._svc_lbls["tunnel"].configure(text=detail, bg="#dcfce7" if ok else "#fee2e2", fg="#166534" if ok else "#991b1b")
+        self._svc_lbls["tunnel"].set_badge(
+            detail,
+            PALETTE["SAGE"] if ok else PALETTE["RED_BG"],
+            PALETTE["GREEN"] if ok else PALETTE["RED"],
+            None if ok else PALETTE["RED_BORDER"],
+        )
 
     def _start_tunnel_btn(self) -> None:
         cfg = self._read_from_ui()
@@ -719,11 +1479,11 @@ class LumiNoxeClientApp(tk.Tk):
         if not hasattr(self, "_sys_badge") or not self._sys_badge.winfo_exists():
             return
         if busy:
-            self._sys_badge.configure(text=self._t("sys_badge_busy"), bg="#dbeafe", fg="#1d4ed8")
+            self._sys_badge.set_badge(self._t("sys_badge_busy"), PALETTE["PEACH"], PALETTE["RUST"])
         elif enabled:
-            self._sys_badge.configure(text=self._t("sys_badge_on"), bg="#dcfce7", fg="#166534")
+            self._sys_badge.set_badge(self._t("sys_badge_on"), PALETTE["SAGE"], PALETTE["GREEN"])
         else:
-            self._sys_badge.configure(text=self._t("sys_badge_off"), bg="#e5e7eb", fg="#475569")
+            self._sys_badge.set_badge(self._t("sys_badge_off"), PALETTE["OAT"], PALETTE["MUTED"], PALETTE["LINE"])
 
     def _on_toggle_autostart(self) -> None:
         want = bool(self._vars["register_autostart"].get())
@@ -757,7 +1517,6 @@ class LumiNoxeClientApp(tk.Tk):
 
         def _work():
             if want:
-                # Stop user-owned tunnel & moonlight-web first so the SYSTEM service takes over cleanly
                 if self._tunnel:
                     try:
                         self._tunnel.stop()
@@ -785,7 +1544,6 @@ class LumiNoxeClientApp(tk.Tk):
                     if out and out not in ("UAC_CANCELED", "TIMEOUT"):
                         for ln in out.splitlines():
                             self._log(ln)
-                # After turning off SYSTEM service, bring user-mode services back up if configured
                 if ok and cfg.server_url and cfg.join_token:
                     self._sun_mgr.start(cfg, self._log)
                     if self._web_mgr.start(cfg, self._log):
@@ -817,7 +1575,6 @@ class LumiNoxeClientApp(tk.Tk):
         self._run_bg("SYSTEM Service", _work)
 
     def _startup_housekeeping(self) -> None:
-        """Fast launch: kill duplicate GUI clients (<5ms), self-clean caches, cooperate with SYSTEM boot daemon if running."""
         cfg = self._cfg
 
         def _work():
@@ -825,7 +1582,6 @@ class LumiNoxeClientApp(tk.Tk):
             cleanup_client_caches(cfg, self._log)
             ensure_web_firewall_rule(cfg, self._log, prompt_uac=True)
 
-            # Sync real OS state into the Home Page checkboxes
             sys_enabled = is_system_boot_service_enabled()
             hkcu_enabled = is_hkcu_autostart_enabled()
             if cfg.system_boot_service != sys_enabled:
@@ -1036,13 +1792,19 @@ class LumiNoxeClientApp(tk.Tk):
             return
         self._last_status = st
 
-        def _u(p: tk.Label, s: tk.Label, name: str, ok: bool, detail: str):
-            p.configure(
-                text=f"{name}: {self._t('st_online' if ok else 'st_offline')}",
-                bg="#164e36" if ok else "#3b232a",
-                fg="#86efac" if ok else "#fca5a5",
+        def _u(p: PillBadge, s: PillBadge, name: str, ok: bool, detail: str):
+            p.set_badge(
+                f"{name}: {self._t('st_online' if ok else 'st_offline')}",
+                PALETTE["SAGE"] if ok else PALETTE["RED_BG"],
+                PALETTE["GREEN"] if ok else PALETTE["RED"],
+                None if ok else PALETTE["RED_BORDER"],
             )
-            s.configure(text=detail, bg="#dcfce7" if ok else "#fee2e2", fg="#166534" if ok else "#991b1b")
+            s.set_badge(
+                detail,
+                PALETTE["SAGE"] if ok else PALETTE["RED_BG"],
+                PALETTE["GREEN"] if ok else PALETTE["RED"],
+                None if ok else PALETTE["RED_BORDER"],
+            )
 
         _u(self._p_sun, self._svc_lbls["sunshine"], self._t("pill_sun"), st["sunshine_running"], st["sunshine_detail"])
         _u(self._p_web, self._svc_lbls["web"], self._t("pill_web"), st["web_running"], st["web_detail"])
@@ -1065,7 +1827,7 @@ class LumiNoxeClientApp(tk.Tk):
         self._busy = True
         self._btn_go.configure(state="disabled")
         self._btn_upd.configure(state="disabled")
-        self._busy_lbl.configure(text=f"⏳ {desc}...")
+        self._busy_lbl.configure(text=f"{desc}...")
 
         def _w():
             try:
@@ -1161,28 +1923,35 @@ class LumiNoxeClientApp(tk.Tk):
         self._run_bg(self._t("busy_pair"), lambda: auto_pair(cfg, self._log, web_mgr=self._web_mgr))
 
     def _open_net_diag_dialog(self) -> None:
-        """Windows Desktop NAT 0-7 Penetration Diagnostics Panel (clean-room fastp2p-inspired layout)."""
+        """Windows Desktop NAT 0-7 Penetration Diagnostics Panel in warm paper & pill style."""
         from .net_traversal import probe_network_profile
 
         win = tk.Toplevel(self)
         win.title("LumiNoxe · 网络穿透诊断 (NAT 0~7)")
-        win.geometry("460x470")
+        win.geometry("470x500")
         win.resizable(False, False)
-        win.configure(bg="#0f172a")
+        win.configure(bg=PALETTE["PAPER"])
         win.transient(self)
+        try:
+            ico = resource_path("assets/app.ico")
+            if ico.exists():
+                win.iconbitmap(str(ico))
+        except Exception:
+            pass
 
-        hdr = tk.Label(
-            win,
-            text="🩺 LumiNoxe · 网络穿透诊断",
-            bg="#0f172a",
-            fg="#e2e8f0",
-            font=("Microsoft YaHei UI", 12, "bold"),
-            anchor="w",
-        )
-        hdr.pack(fill="x", padx=16, pady=(14, 6))
+        hdr = tk.Frame(win, bg=PALETTE["PAPER"])
+        hdr.pack(fill="x", padx=16, pady=(14, 8))
+        tk.Label(hdr, image=self._icons["sunshine"], bg=PALETTE["PAPER"]).pack(side="left", padx=(0, 8))
+        tk.Label(
+            hdr,
+            text="网络穿透诊断",
+            bg=PALETTE["PAPER"],
+            fg=PALETTE["INK"],
+            font=("Georgia", 13, "bold"),
+        ).pack(side="left")
 
-        frame = tk.Frame(win, bg="#1e293b", bd=1, relief="solid")
-        frame.pack(fill="both", expand=True, padx=16, pady=6)
+        frame = tk.Frame(win, bg=PALETTE["CARD"], highlightbackground=PALETTE["LINE"], highlightthickness=1, pady=8)
+        frame.pack(fill="both", expand=True, padx=16, pady=4)
 
         row_specs = [
             ("ipv4_addr_type", "IPv4 地址类型"),
@@ -1200,14 +1969,14 @@ class LumiNoxeClientApp(tk.Tk):
         ]
         val_vars: dict[str, tk.StringVar] = {}
         val_lbls: dict[str, tk.Label] = {}
-        for idx, (k, label_txt) in enumerate(row_specs):
-            row_f = tk.Frame(frame, bg="#1e293b")
+        for k, label_txt in row_specs:
+            row_f = tk.Frame(frame, bg=PALETTE["CARD"])
             row_f.pack(fill="x", padx=12, pady=3)
             tk.Label(
                 row_f,
                 text=label_txt,
-                bg="#1e293b",
-                fg="#94a3b8",
+                bg=PALETTE["CARD"],
+                fg=PALETTE["MUTED"],
                 font=("Microsoft YaHei UI", 9),
                 width=18,
                 anchor="w",
@@ -1216,8 +1985,8 @@ class LumiNoxeClientApp(tk.Tk):
             lbl = tk.Label(
                 row_f,
                 textvariable=v,
-                bg="#1e293b",
-                fg="#f8fafc",
+                bg=PALETTE["CARD"],
+                fg=PALETTE["INK"],
                 font=("Microsoft YaHei UI", 9, "bold"),
                 anchor="e",
             )
@@ -1226,10 +1995,16 @@ class LumiNoxeClientApp(tk.Tk):
             val_lbls[k] = lbl
 
         status_var = tk.StringVar(value="")
-        tk.Label(win, textvariable=status_var, bg="#0f172a", fg="#7dd3fc", font=("Microsoft YaHei UI", 8.5)).pack(fill="x", padx=16, pady=(4, 2))
+        tk.Label(
+            win,
+            textvariable=status_var,
+            bg=PALETTE["PAPER"],
+            fg=PALETTE["RUST"],
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(fill="x", padx=16, pady=(6, 4))
 
-        btn_bar = tk.Frame(win, bg="#0f172a")
-        btn_bar.pack(fill="x", padx=16, pady=(4, 12))
+        btn_bar = tk.Frame(win, bg=PALETTE["PAPER"])
+        btn_bar.pack(fill="x", padx=16, pady=(2, 14))
 
         def _render(prof: dict) -> None:
             if not win.winfo_exists():
@@ -1255,10 +2030,10 @@ class LumiNoxeClientApp(tk.Tk):
             val_vars["v6_verify"].set("成功 (STUN 双向验证)" if prof.get("ipv6_stun_ok") else ("路由可达" if prof.get("ipv6_udp_ok") else "失败 / 无 IPv6"))
             val_vars["recommendation"].set(rec_map.get(str(prof.get("recommendation") or ""), "--"))
 
-            val_lbls["ipv6_status"].configure(fg="#4ade80" if prof.get("has_ipv6") else "#f87171")
-            val_lbls["map_verify"].configure(fg="#4ade80" if pm.get("mapping_verified") else "#fbbf24")
-            val_lbls["v6_verify"].configure(fg="#4ade80" if prof.get("ipv6_udp_ok") else "#f87171")
-            val_lbls["recommendation"].configure(fg="#38bdf8")
+            val_lbls["ipv6_status"].configure(fg=PALETTE["GREEN"] if prof.get("has_ipv6") else PALETTE["RED"])
+            val_lbls["map_verify"].configure(fg=PALETTE["GREEN"] if pm.get("mapping_verified") else PALETTE["RUST"])
+            val_lbls["v6_verify"].configure(fg=PALETTE["GREEN"] if prof.get("ipv6_udp_ok") else PALETTE["RED"])
+            val_lbls["recommendation"].configure(fg=PALETTE["CLAY"])
 
         def _reprobe() -> None:
             btn_re.configure(state="disabled")
@@ -1273,15 +2048,50 @@ class LumiNoxeClientApp(tk.Tk):
                     prof = probe_network_profile(t_host, t_port, pm_info)
                     if tun is not None:
                         tun.last_net_profile = prof
-                    self.after(0, lambda p=prof: (_render(p), status_var.set("✅ 检测完成"), btn_re.configure(state="normal") if win.winfo_exists() else None))
+                    if self._quitting:
+                        return
+                    try:
+                        if win.winfo_exists():
+                            self.after(0, lambda p=prof: (_render(p), status_var.set("检测完成"), btn_re.configure(state="normal") if win.winfo_exists() else None))
+                    except tk.TclError:
+                        pass
                 except Exception as exc:
-                    self.after(0, lambda e=str(exc): (status_var.set(f"⚠ 检测失败: {e}"), btn_re.configure(state="normal") if win.winfo_exists() else None))
+                    if not self._quitting:
+                        try:
+                            if win.winfo_exists():
+                                self.after(0, lambda e=str(exc): (status_var.set(f"检测失败: {e}"), btn_re.configure(state="normal") if win.winfo_exists() else None))
+                        except tk.TclError:
+                            pass
 
             threading.Thread(target=_bg, daemon=True).start()
 
-        btn_re = ttk.Button(btn_bar, text="🔄 重新检测", command=_reprobe)
+        btn_re = PillButton(
+            btn_bar,
+            "重新检测",
+            _reprobe,
+            bg=PALETTE["CLAY"],
+            hover_bg=PALETTE["CLAY_HOVER"],
+            fg=PALETTE["WHITE"],
+            border=None,
+            icon=self._icons["bolt_white"],
+            height=34,
+            radius=10,
+            font=("Microsoft YaHei UI", 9, "bold"),
+        )
         btn_re.pack(side="left")
-        ttk.Button(btn_bar, text="关闭", command=win.destroy).pack(side="right")
+        PillButton(
+            btn_bar,
+            "关闭",
+            win.destroy,
+            bg=PALETTE["OAT"],
+            hover_bg=PALETTE["OAT_HOVER"],
+            fg=PALETTE["INK"],
+            border=PALETTE["LINE"],
+            icon=self._icons["stop_red"],
+            height=34,
+            radius=10,
+            font=("Microsoft YaHei UI", 9, "bold"),
+        ).pack(side="right")
 
         tun_now = getattr(self, "_tunnel", None)
         cached = getattr(tun_now, "last_net_profile", None) if tun_now else None
