@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "overlay_rev": 109,
+  "overlay_rev": 110,
   "client_version": "1.0.7",
   "modules": [
     {
@@ -36,8 +36,8 @@
       "scope": "stream",
       "core": false,
       "order": 40,
-      "size": 136536,
-      "sha256": "3f4d93fb8017db85e585ccd260f1f9a1197291eb3cdb0538968dafe5ad1b71fa"
+      "size": 136999,
+      "sha256": "a9ec1eda77a18dcebe6eb1fae861a5b3cb3a1c96d7462e450630e831500a04a2"
     },
     {
       "id": "cursor_hide",

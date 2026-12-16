@@ -856,12 +856,19 @@
       padding: 12px;
       box-sizing: border-box;
       cursor: auto !important;
+      pointer-events: auto;
+      touch-action: none;
+      overscroll-behavior: contain;
     }
     #lp-net-diag-modal.open { display: flex; }
     #lp-net-diag-card {
       width: min(460px, 96vw);
-      max-height: calc(100dvh - 24px);
+      max-height: calc(100dvh - var(--lp-diag-top, 12px) - 16px);
       overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      touch-action: pan-y !important;
+      overscroll-behavior: contain;
+      pointer-events: auto;
       background: rgba(10, 18, 34, 0.96);
       border: 1px solid rgba(56, 189, 248, 0.38);
       border-radius: 14px;
@@ -870,6 +877,7 @@
       font: 500 12px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
       box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
     }
+    #lp-net-diag-card * { touch-action: pan-y; }
     #lp-net-diag-card .nd-hdr { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.18); }
     #lp-net-diag-card .nd-title { font-size:14px; font-weight:700; color:#e0f2fe; }
     #lp-net-diag-card .nd-close { border:0; background:rgba(148,163,184,0.15); color:#cbd5e1; border-radius:6px; padding:3px 8px; cursor:pointer !important; font-weight:700; }
@@ -2839,8 +2847,11 @@
           </div>
         </div>
       `;
-      ["keydown", "keyup", "mousedown", "mouseup", "pointerdown", "pointerup", "touchstart", "touchend", "wheel", "click"].forEach((evName) => {
-        ov.addEventListener(evName, (ev) => ev.stopPropagation(), (evName === "touchstart" || evName === "wheel") ? { passive: true } : false);
+      ["keydown", "keyup", "mousedown", "mouseup", "mousemove", "pointerdown", "pointermove", "pointerup", "pointercancel", "touchend", "touchcancel", "click", "contextmenu"].forEach((evName) => {
+        ov.addEventListener(evName, (ev) => ev.stopPropagation(), false);
+      });
+      ["touchstart", "touchmove", "wheel"].forEach((evName) => {
+        ov.addEventListener(evName, (ev) => ev.stopPropagation(), { passive: true });
       });
       ov.addEventListener("click", (ev) => {
         if (ev.target === ov) ov.classList.remove("open");
