@@ -33,15 +33,16 @@ jobs:
       - name: Rename and inspect APK
         run: |
           mkdir -p dist-apk
+          VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts | head -n 1)
           APK_SRC=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           test -n "$APK_SRC"
-          cp "$APK_SRC" dist-apk/LumiNoxe-Android-v1.0.0.apk
-          ls -lh dist-apk/LumiNoxe-Android-v1.0.0.apk
-          sha256sum dist-apk/LumiNoxe-Android-v1.0.0.apk
+          cp "$APK_SRC" "dist-apk/LumiNoxe-Android-v${VER}.apk"
+          ls -lh "dist-apk/LumiNoxe-Android-v${VER}.apk"
+          sha256sum "dist-apk/LumiNoxe-Android-v${VER}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: LumiNoxe-Android-APK
-          path: dist-apk/LumiNoxe-Android-v1.0.0.apk
+          path: dist-apk/*.apk
           retention-days: 30

@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -38,6 +39,7 @@ class MainActivity : Activity() {
     companion object {
         private const val PREFS_NAME = "luminoxe_mobile_prefs"
         private const val KEY_URL = "server_url"
+        private const val KEY_ORIENT_PREF = "orient_pref" // "auto" | "landscape" | "portrait"
     }
 
     private lateinit var rootContainer: FrameLayout
@@ -45,6 +47,8 @@ class MainActivity : Activity() {
     private lateinit var gyroManager: ControllerGyroManager
     private var customFullscreenView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var streamLandscapeActive = false
+    private var orientPref = "auto"
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,6 +93,9 @@ class MainActivity : Activity() {
         }
         rootContainer.addView(menuPill)
         setContentView(rootContainer)
+        orientPref = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ORIENT_PREF, "auto") ?: "auto"
+        applyOrientationPolicy()
         applyImmersiveFullscreen()
 
         gyroManager = ControllerGyroManager(this) { gx, gy, gz, ax, ay, az, kind, srcTag, devName ->
@@ -146,6 +153,23 @@ class MainActivity : Activity() {
                 return false // Keep all navigation inside Chromium WebView
             }
 
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                injectOrientationAndFullscreenShim(view)
+                val u = (url ?: "").lowercase(Locale.US)
+                if (u.contains("/stream") || u.contains("stream.html")) {
+                    setStreamLandscape(true)
+                }
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                val u = (url ?: "").lowercase(Locale.US)
+                if (u.contains("/stream") || u.contains("stream.html")) {
+                    setStreamLandscape(true)
+                }
+            }
+
             @SuppressLint("WebViewClientOnReceivedSslError")
             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
                 val host = try {
@@ -187,6 +211,7 @@ class MainActivity : Activity() {
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 )
+                setStreamLandscape(true)
                 applyImmersiveFullscreen()
             }
 
@@ -196,8 +221,121 @@ class MainActivity : Activity() {
                 customFullscreenView = null
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
+                setStreamLandscape(false)
                 applyImmersiveFullscreen()
             }
+        }
+    }
+
+    private fun injectOrientationAndFullscreenShim(view: WebView?) {
+        if (view == null) return
+        val shim = """
+            (function(){
+              function hookWin(w){
+                if(!w || w.__LP_APK_ORIENT_HOOKED__) return;
+                w.__LP_APK_ORIENT_HOOKED__ = true;
+                var ab = null;
+                try { ab = w.LumiNoxeAndroid || (w.parent && w.parent.LumiNoxeAndroid) || (w.top && w.top.LumiNoxeAndroid); } catch(_){}
+                if(!ab || typeof ab.setLandscape !== 'function') return;
+                try {
+                  if (w.screen && w.screen.orientation) {
+                    var origLock = w.screen.orientation.lock ? w.screen.orientation.lock.bind(w.screen.orientation) : null;
+                    w.screen.orientation.lock = function(o) {
+                      var s = String(o || '').toLowerCase();
+                      try {
+                        if (s.indexOf('landscape') >= 0) ab.setLandscape(true);
+                        else if (s.indexOf('portrait') >= 0) ab.setPortrait();
+                        else ab.setLandscape(false);
+                      } catch(_){}
+                      if (origLock) {
+                        try { return Promise.resolve(origLock(o)).catch(function(){}); } catch(_){}
+                      }
+                      return Promise.resolve();
+                    };
+                    var origUnlock = w.screen.orientation.unlock ? w.screen.orientation.unlock.bind(w.screen.orientation) : null;
+                    w.screen.orientation.unlock = function() {
+                      try { ab.setLandscape(false); } catch(_){}
+                      if (origUnlock) { try { origUnlock(); } catch(_){} }
+                    };
+                  }
+                } catch(_){}
+                try {
+                  var ep = w.Element && w.Element.prototype;
+                  if (ep) {
+                    var origRf = ep.requestFullscreen;
+                    if (typeof origRf === 'function') {
+                      ep.requestFullscreen = function() {
+                        try { ab.setLandscape(true); } catch(_){}
+                        try { return Promise.resolve(origRf.apply(this, arguments)).catch(function(){}); } catch(_){ return Promise.resolve(); }
+                      };
+                    }
+                    var origWrf = ep.webkitRequestFullscreen;
+                    if (typeof origWrf === 'function') {
+                      ep.webkitRequestFullscreen = function() {
+                        try { ab.setLandscape(true); } catch(_){}
+                        try { return origWrf.apply(this, arguments); } catch(_){}
+                      };
+                    }
+                  }
+                  var origEx = w.document && w.document.exitFullscreen;
+                  if (typeof origEx === 'function') {
+                    w.document.exitFullscreen = function() {
+                      try {
+                        var hasFrame = !!(w.top && w.top.document && w.top.document.getElementById('lp-stream-host-frame'));
+                        if (!hasFrame) ab.setLandscape(false);
+                      } catch(_){}
+                      try { return Promise.resolve(origEx.apply(this, arguments)).catch(function(){}); } catch(_){ return Promise.resolve(); }
+                    };
+                  }
+                } catch(_){}
+                try {
+                  var doc = w.document;
+                  var checkStream = function() {
+                    var fr = doc.getElementById('lp-stream-host-frame');
+                    var isStreamUrl = String(w.location && w.location.pathname || '').toLowerCase().indexOf('stream') >= 0;
+                    if (fr) {
+                      try { ab.setLandscape(true); } catch(_){}
+                      if (!fr.__lpApkLoadBound) {
+                        fr.__lpApkLoadBound = true;
+                        fr.addEventListener('load', function(){
+                          try { if (fr.contentWindow) hookWin(fr.contentWindow); } catch(_){}
+                        });
+                      }
+                      try { if (fr.contentWindow) hookWin(fr.contentWindow); } catch(_){}
+                    } else if (isStreamUrl) {
+                      try { ab.setLandscape(true); } catch(_){}
+                    } else if (w === w.top && !doc.fullscreenElement) {
+                      try { ab.setLandscape(false); } catch(_){}
+                    }
+                  };
+                  checkStream();
+                  if (w === w.top && typeof w.MutationObserver === 'function' && doc.documentElement) {
+                    var mo = new w.MutationObserver(checkStream);
+                    mo.observe(doc.documentElement, { childList: true, subtree: true });
+                  }
+                } catch(_){}
+              }
+              hookWin(window);
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(shim, null)
+    }
+
+    private fun setStreamLandscape(active: Boolean) {
+        streamLandscapeActive = active
+        applyOrientationPolicy()
+        applyImmersiveFullscreen()
+    }
+
+    private fun applyOrientationPolicy() {
+        val target = when {
+            orientPref == "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            orientPref == "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            streamLandscapeActive -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (requestedOrientation != target) {
+            requestedOrientation = target
         }
     }
 
@@ -213,6 +351,23 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun stopGamepadGyro() {
             runOnUiThread { gyroManager.stop() }
+        }
+
+        @JavascriptInterface
+        fun setLandscape(landscape: Boolean) {
+            runOnUiThread { setStreamLandscape(landscape) }
+        }
+
+        @JavascriptInterface
+        fun setPortrait() {
+            runOnUiThread {
+                streamLandscapeActive = false
+                if (orientPref == "auto") {
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                } else {
+                    applyOrientationPolicy()
+                }
+            }
         }
 
         @JavascriptInterface
@@ -291,7 +446,13 @@ class MainActivity : Activity() {
     }
 
     private fun showQuickMenu() {
+        val orientLabel = when (orientPref) {
+            "landscape" -> "📱 屏幕方向：已锁定横屏"
+            "portrait" -> "📱 屏幕方向：已锁定竖屏"
+            else -> "📱 屏幕方向：串流自动横屏（推荐）"
+        }
         val items = arrayOf(
+            orientLabel,
             "🌐 切换 LumiNoxe 网址",
             "🔄 强制刷新页面",
             "🎮 外接手柄陀螺仪诊断",
@@ -301,13 +462,36 @@ class MainActivity : Activity() {
             .setTitle("LumiNoxe Mobile")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> showWelcomeAndUrlPrompt(firstRun = false)
-                    1 -> webView.reload()
-                    2 -> showGyroDiagnostics()
-                    3 -> finish()
+                    0 -> showOrientationPicker()
+                    1 -> showWelcomeAndUrlPrompt(firstRun = false)
+                    2 -> webView.reload()
+                    3 -> showGyroDiagnostics()
+                    4 -> finish()
                 }
             }
             .setNegativeButton("返回串流", null)
+            .show()
+    }
+
+    private fun showOrientationPicker() {
+        val opts = arrayOf(
+            "串流/全屏自动横屏（推荐）",
+            "始终锁定横屏",
+            "始终锁定竖屏"
+        )
+        val vals = arrayOf("auto", "landscape", "portrait")
+        val cur = vals.indexOf(orientPref).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("屏幕方向设置")
+            .setSingleChoiceItems(opts, cur) { dlg, idx ->
+                orientPref = vals[idx]
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_ORIENT_PREF, orientPref).apply()
+                applyOrientationPolicy()
+                applyImmersiveFullscreen()
+                dlg.dismiss()
+            }
+            .setNegativeButton("取消", null)
             .show()
     }
 
