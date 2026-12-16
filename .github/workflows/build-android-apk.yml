@@ -26,9 +26,31 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Prepare Release Keystore (if configured)
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/luminoxe-release.jks"
+            echo "LUMINOXE_KEYSTORE_PATH=$RUNNER_TEMP/luminoxe-release.jks" >> "$GITHUB_ENV"
+            echo "has_release_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 not set; APK will use debug signing."
+            echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build installable Android APK
         working-directory: android
+        env:
+          LUMINOXE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LUMINOXE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          LUMINOXE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
+
+      - name: Clean temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/luminoxe-release.jks"
 
       - name: Rename and inspect APK
         run: |
@@ -39,6 +61,8 @@ jobs:
           cp "$APK_SRC" "dist-apk/LumiNoxe-Android-v${VER}.apk"
           ls -lh "dist-apk/LumiNoxe-Android-v${VER}.apk"
           sha256sum "dist-apk/LumiNoxe-Android-v${VER}.apk"
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name "apksigner" 2>/dev/null | head -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then "$APKSIGNER" verify --print-certs "dist-apk/LumiNoxe-Android-v${VER}.apk"; fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
