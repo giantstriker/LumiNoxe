@@ -144,6 +144,7 @@ class TunnelSession:
         self.ota_export_futures: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
         self.p2p_probe_futures: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
         self.punch_futures: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
+        self.helper_only: bool = False
         self.self_guard_secret: str = secrets.token_hex(24)
         self.closed = False
 
@@ -701,6 +702,7 @@ async def _coordinate_owner_overlay_sync(app: web.Application, owner: str, sessi
                 if (
                     other is not session
                     and not other.closed
+                    and not other.helper_only
                     and other.owner == owner
                     and 0 < other.overlay_rev < new_rev
                     and other.plugin_schema >= b_schema
@@ -848,6 +850,7 @@ async def _push_ota_to_owner_peers(
         if (
             other is not exclude_session
             and not other.closed
+            and not other.helper_only
             and other.owner == owner
             and 0 < other.ota_rev < new_rev
             and other.ota_schema >= new_schema
@@ -919,7 +922,7 @@ async def handle_ota_status_get(request: web.Request) -> web.Response:
             "ota_schema": s.ota_schema,
         }
         for s in tunnels.values()
-        if s.owner == owner and not s.closed
+        if s.owner == owner and not s.closed and not s.helper_only
     ]
     return web.json_response(
         {
@@ -1134,6 +1137,69 @@ async def handle_peer_overlay_asset(request: web.Request) -> web.Response:
     )
 
 
+async def handle_mobile_helper_ws(request: web.Request) -> web.StreamResponse:
+    """Cookie-authenticated lightweight P2P hole-punching helper WS for the Android APK.
+
+    Registers an ephemeral helper-only TunnelSession (`helper_only=True`, hidden from host list)
+    so the Android APK itself can perform native IPv6 / STUN / 256-socket Birthday Paradox
+    UDP hole-punching directly with the controlled Windows host and relay loopback WebRTC.
+    """
+    user = current_user(request)
+    if not user:
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    owner = str(user["username"])
+    ws = web.WebSocketResponse(heartbeat=25.0, autoping=True, max_msg_size=1024 * 1024)
+    await ws.prepare(request)
+
+    node_id = f"apk-{secrets.token_hex(4)}"
+    tunnels: dict[str, TunnelSession] = request.app["tunnels"]
+    session = TunnelSession(node_id=node_id, owner=owner, ip=client_ip(request), ws=ws)
+    session.helper_only = True
+    session.lan_ip = "127.0.0.1"
+    session.display_name = "Android APK"
+    session.ota_rev = 99
+    tunnels[node_id] = session
+
+    try:
+        host_no_port = (request.host or "").split(":", 1)[0]
+        t_host = TURN_HOST or PUBLIC_HOST or host_no_port
+        await session.send_json(
+            {
+                "type": "welcome",
+                "node_id": node_id,
+                "turn_host": t_host,
+                "turn_port": int(TURN_PORT),
+            }
+        )
+        async for msg in ws:
+            if msg.type == WSMsgType.TEXT:
+                try:
+                    obj = json.loads(msg.data)
+                except Exception:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                mtype = str(obj.get("type") or "")
+                if mtype == "hello":
+                    dn = str(obj.get("display_name") or "").strip()[:48]
+                    if dn:
+                        session.display_name = dn
+                    lip = str(obj.get("lan_ip") or "").strip()[:45]
+                    if lip:
+                        session.lan_ip = lip
+                elif mtype == "ping":
+                    await session.send_json({"type": "pong", "ts": int(time.time())})
+                else:
+                    session.dispatch_text(msg.data)
+            elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE, WSMsgType.CLOSED):
+                break
+    finally:
+        session.fail_all_pending("mobile_helper_closed")
+        if tunnels.get(node_id) is session:
+            tunnels.pop(node_id, None)
+    return ws
+
+
 async def handle_health(request: web.Request) -> web.Response:
     store: HubStore = request.app["store"]
     tunnels: dict[str, TunnelSession] = request.app["tunnels"]
@@ -1143,7 +1209,7 @@ async def handle_health(request: web.Request) -> web.Response:
             "service": "luminoxe-hub",
             "mode": "multi-user-wss",
             "initialized": store.has_admin(),
-            "online_nodes": len(tunnels),
+            "online_nodes": sum(1 for s in tunnels.values() if not s.closed and not s.helper_only),
         }
     )
 
@@ -1422,7 +1488,7 @@ async def handle_admin_page(request: web.Request) -> web.Response:
     for u in store.all_users():
         uname = u["username"]
         user_nodes = [n for n in all_nodes if n.get("owner") == uname]
-        active_tunnels = [t for t in tunnels.values() if t.owner == uname and not t.closed]
+        active_tunnels = [t for t in tunnels.values() if t.owner == uname and not t.closed and not t.helper_only]
         live_secs = sum(t.live_seconds() for t in active_tunnels)
         live_bytes = sum(t.bytes_transferred for t in active_tunnels)
         latest_ip = active_tunnels[-1].ip if active_tunnels else u.get("last_ip", "")
@@ -2641,13 +2707,13 @@ def _find_lan_helper_session(
             and not pref.closed
             and pref.owner == host_session.owner
             and pref.lan_ip
-            and not pref.lan_ip.startswith("127.")
+            and (pref.helper_only or not pref.lan_ip.startswith("127."))
         ):
             return pref
     best: TunnelSession | None = None
     best_score = -1
     for cand in tunnels.values():
-        if cand.closed or cand.owner != host_session.owner or cand.node_id == host_session.node_id:
+        if cand.closed or cand.helper_only or cand.owner != host_session.owner or cand.node_id == host_session.node_id:
             continue
         if not cand.lan_ip or cand.lan_ip.startswith("127."):
             continue
@@ -4731,6 +4797,7 @@ def create_app() -> web.Application:
     app.router.add_get("/lp-api/nodes/{node_id}/bitrate", handle_node_bitrate_get)
     app.router.add_post("/lp-api/nodes/{node_id}/bitrate", handle_node_bitrate_post)
     app.router.add_get("/lp-tunnel", handle_tunnel_ws)
+    app.router.add_get("/lp-api/mobile-helper/ws", handle_mobile_helper_ws)
 
     app.router.add_get("/setup", handle_setup_get)
     app.router.add_post("/setup", handle_setup_post)

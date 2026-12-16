@@ -175,6 +175,15 @@
           });
       }
 
+      // If running inside LumiNoxe Android APK, read its built-in native P2P hole-punching helper node_id
+      try {
+        var _ab = window.LumiNoxeAndroid || (window.parent && window.parent !== window && window.parent.LumiNoxeAndroid);
+        if (_ab && typeof _ab.getLocalHelperNodeId === "function") {
+          var _apkHid = String(_ab.getLocalHelperNodeId() || "").trim();
+          if (_apkHid) window.__LP_LOCAL_HELPER_NODE_ID__ = _apkHid;
+        }
+      } catch (_apkHErr) {}
+
       var selfCheckPromise;
       if (isLoopback) {
         enforceSelfBlockNow();
@@ -1400,6 +1409,13 @@
           var rec = hist[targetNodeId] || {};
           var caps = loadCachedBrowserCaps();
           var recentFail = Boolean(rec.lastFailAt && (Date.now() - Number(rec.lastFailAt)) < 30 * 60 * 1000);
+          try {
+            var _ab2 = window.LumiNoxeAndroid || (window.parent && window.parent !== window && window.parent.LumiNoxeAndroid);
+            if (_ab2 && typeof _ab2.getLocalHelperNodeId === "function") {
+              var _apkHid2 = String(_ab2.getLocalHelperNodeId() || "").trim();
+              if (_apkHid2) window.__LP_LOCAL_HELPER_NODE_ID__ = _apkHid2;
+            }
+          } catch (_apkHErr2) {}
           var localHelperNid = String(window.__LP_LOCAL_HELPER_NODE_ID__ || "").trim();
           var reqBody = {
             browser_nat: caps.nat || "unknown",
@@ -1759,6 +1775,13 @@
                     }
                     if (isWebrtcEndpoint && reqMethod === "POST") {
                       hdrs.set("X-LP-Stream-Mode", window.__LP_ACTIVE_FPS_SUBMODE__ === "p2p" ? "p2p" : "fps");
+                      try {
+                        var _ab3 = window.LumiNoxeAndroid || (window.parent && window.parent !== window && window.parent.LumiNoxeAndroid);
+                        if (_ab3 && typeof _ab3.getLocalHelperNodeId === "function") {
+                          var _apkHid3 = String(_ab3.getLocalHelperNodeId() || "").trim();
+                          if (_apkHid3) window.__LP_LOCAL_HELPER_NODE_ID__ = _apkHid3;
+                        }
+                      } catch (_apkHErr3) {}
                       var lhId = String(window.__LP_LOCAL_HELPER_NODE_ID__ || "").trim();
                       if (lhId) hdrs.set("X-LP-Local-Helper", lhId);
                       hdrChanged = true;

@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var gyroManager: ControllerGyroManager
+    private lateinit var p2pHelper: MobileP2PHelper
     private var customFullscreenView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var streamLandscapeActive = false
@@ -118,6 +119,16 @@ class MainActivity : Activity() {
             }
         }
 
+        p2pHelper = MobileP2PHelper { nid ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    val q = JSONObject.quote(nid)
+                    val js = "(function(id){window.__LP_LOCAL_HELPER_NODE_ID__=id;var fr=document.getElementById('lp-stream-host-frame');try{if(fr&&fr.contentWindow)fr.contentWindow.__LP_LOCAL_HELPER_NODE_ID__=id;}catch(_){}})($q);"
+                    webView.evaluateJavascript(js, null)
+                }
+            }
+        }
+
         configureWebView()
 
         val savedUrl = getSavedUrl()
@@ -156,6 +167,17 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 injectOrientationAndFullscreenShim(view)
+                if (!url.isNullOrEmpty()) {
+                    val ck = try { CookieManager.getInstance().getCookie(url) ?: "" } catch (_: Throwable) { "" }
+                    if (ck.contains("lp_portal_session=")) {
+                        p2pHelper.connectOrUpdate(url, ck)
+                    }
+                    val curHid = p2pHelper.helperNodeId
+                    if (curHid.isNotEmpty()) {
+                        val q = JSONObject.quote(curHid)
+                        view?.evaluateJavascript("window.__LP_LOCAL_HELPER_NODE_ID__=$q;", null)
+                    }
+                }
                 val u = (url ?: "").lowercase(Locale.US)
                 if (u.contains("/stream") || u.contains("stream.html")) {
                     setStreamLandscape(true)
@@ -371,6 +393,12 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun getLocalHelperNodeId(): String = p2pHelper.helperNodeId
+
+        @JavascriptInterface
+        fun getP2PStatusJson(): String = p2pHelper.getStatusJson()
+
+        @JavascriptInterface
         fun openSettings() {
             runOnUiThread { showQuickMenu() }
         }
@@ -451,8 +479,14 @@ class MainActivity : Activity() {
             "portrait" -> "📱 屏幕方向：已锁定竖屏"
             else -> "📱 屏幕方向：串流自动横屏（推荐）"
         }
+        val p2pLabel = if (p2pHelper.connected) {
+            "⚡ 本机打洞助手：在线 (${p2pHelper.natLabel})"
+        } else {
+            "⚡ 本机打洞助手：待登录/连接中"
+        }
         val items = arrayOf(
             orientLabel,
+            p2pLabel,
             "🌐 切换 LumiNoxe 网址",
             "🔄 强制刷新页面",
             "🎮 外接手柄陀螺仪诊断",
@@ -463,13 +497,31 @@ class MainActivity : Activity() {
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> showOrientationPicker()
-                    1 -> showWelcomeAndUrlPrompt(firstRun = false)
-                    2 -> webView.reload()
-                    3 -> showGyroDiagnostics()
-                    4 -> finish()
+                    1 -> showP2PHelperDiagnostics()
+                    2 -> showWelcomeAndUrlPrompt(firstRun = false)
+                    3 -> webView.reload()
+                    4 -> showGyroDiagnostics()
+                    5 -> finish()
                 }
             }
             .setNegativeButton("返回串流", null)
+            .show()
+    }
+
+    private fun showP2PHelperDiagnostics() {
+        val raw = p2pHelper.getStatusJson()
+        val pretty = try { JSONObject(raw).toString(2) } catch (_: Throwable) { raw }
+        AlertDialog.Builder(this)
+            .setTitle("本机 P2P 协同打洞助手")
+            .setMessage(pretty)
+            .setPositiveButton("重新连接") { _, _ ->
+                val curUrl = webView.url ?: getSavedUrl()
+                val ck = try { CookieManager.getInstance().getCookie(curUrl) ?: "" } catch (_: Throwable) { "" }
+                if (curUrl.isNotEmpty() && ck.contains("lp_portal_session=")) {
+                    p2pHelper.connectOrUpdate(curUrl, ck)
+                }
+            }
+            .setNegativeButton("关闭", null)
             .show()
     }
 
@@ -566,6 +618,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        p2pHelper.destroy()
         gyroManager.stop()
         webView.destroy()
         super.onDestroy()

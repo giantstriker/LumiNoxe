@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "overlay_rev": 110,
+  "overlay_rev": 111,
   "client_version": "1.0.7",
   "modules": [
     {
@@ -18,8 +18,8 @@
       "scope": "all",
       "core": true,
       "order": 20,
-      "size": 137765,
-      "sha256": "164ca5c6a5113a0676bda8fe3e9ad80f421fbd25b4f61b0818334453d4ffadab"
+      "size": 139201,
+      "sha256": "93c4947d8efe19bb2a0d830289bc5bb0ab047c5d0146e71b91ff78b2adebd618"
     },
     {
       "id": "sunshine_sync",
