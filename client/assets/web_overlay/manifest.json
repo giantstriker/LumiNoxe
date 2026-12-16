@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "overlay_rev": 111,
+  "overlay_rev": 112,
   "client_version": "1.0.7",
   "modules": [
     {
@@ -9,8 +9,8 @@
       "scope": "all",
       "core": true,
       "order": 10,
-      "size": 110756,
-      "sha256": "45a00a903dc780585b1e742a427336b37af60f98736b6f66e1d140fc8efa45d1"
+      "size": 121773,
+      "sha256": "4429eddb50dd129db2376a745b0973520b522b39f1e4e02955be2ecc4fbac1c3"
     },
     {
       "id": "qos_defaults",
@@ -72,8 +72,8 @@
       "scope": "stream",
       "core": false,
       "order": 80,
-      "size": 185332,
-      "sha256": "a2752f53b702559c304f795aa7ea522987b99750ae26fb85bffd51d38fcb4948"
+      "size": 191175,
+      "sha256": "afdb78b397a6af86af318babf766eb35a7b1b95539afae4265997428010121a3"
     }
   ]
 }

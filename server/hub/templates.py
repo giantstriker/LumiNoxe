@@ -24,6 +24,142 @@ LANDSCAPE = '''<svg class="landscape" aria-hidden="true" viewBox="0 0 460 116" p
   <path d="M178 28q7 0 10 5q3-7 10-8m7 16q5-1 8 3q2-5 8-6m-11-22q4 0 6 3q1-4 6-5" fill="none" stroke="#635745" stroke-linecap="round" stroke-width="1.5"/>
 </svg>'''
 
+UI_HEAD = """
+<script>
+function setTheme(mode){
+  document.documentElement.dataset.theme=mode;
+  try {localStorage.setItem("lp_theme",mode)} catch {}
+}
+try {setTheme(localStorage.getItem("lp_theme") || "light")} catch {}
+</script>
+<style>
+:root[data-theme=dark]{
+ color-scheme:dark;--lp-paper:#14191e;--lp-oat:#29323b;--lp-card:#1e252c;--lp-line:#414c57;
+ --lp-ink:#f5efe6;--lp-muted:#bbc2ca;--lp-clay:#f09b78;--lp-rust:#ffad89
+}
+[data-theme=dark] :is(.box input,.tok,.token-val,.panel input,.btn-ghost,.btn-lan,.btn-sm,.token-bar,th){
+ background:var(--lp-oat);color:var(--lp-ink);border-color:var(--lp-line)
+}
+[data-theme=dark] .landscape{filter:brightness(.67) saturate(.85)}
+body :is(.submit-btn,.btn-primary,.btn-enter,.act-btn){background:#ae472a;color:white}
+body :is(.danger,.btn-del,[data-act=disable],form[action$=logout] button){
+ color:var(--lp-rust);background:transparent;border:1px solid currentColor;border-radius:9px
+}
+#theme{border:1px solid var(--lp-line);background:var(--lp-card);color:var(--lp-ink);border-radius:12px;min-height:38px;padding:0 14px;cursor:pointer}
+.fixed-tr #theme{margin-right:12px}
+button:hover,a:hover{filter:brightness(.92)}
+button:active{filter:brightness(.82)}
+button:disabled{opacity:.55;cursor:wait}
+button[aria-busy=true]::after{content:" …"}
+body .hdr-actions details{position:relative}
+body .hdr-actions summary{cursor:pointer;min-width:44px;min-height:44px;display:grid;place-items:center}
+body .hdr-actions details form{position:absolute;z-index:10;right:0;background:var(--lp-card);padding:12px;border-radius:12px;box-shadow:0 6px 20px #0002;white-space:nowrap}
+body :focus-visible{outline:3px solid var(--lp-clay)!important;outline-offset:3px}
+#ask{background:var(--lp-card);color:var(--lp-ink);border:1px solid var(--lp-line);border-radius:18px;padding:24px;width:min(420px,94vw)}
+#ask::backdrop{background:#10151c99}
+#ask p{white-space:pre-line;overflow-wrap:anywhere;margin:0 0 24px}
+#ask form{display:flex;justify-content:flex-end;gap:12px}
+#ask button{border-radius:10px;padding:10px 18px;cursor:pointer;background:var(--lp-oat);color:var(--lp-ink);border:1px solid var(--lp-line)}
+#ask button:last-child{color:var(--lp-rust);border-color:currentColor;background:transparent}
+body .btns a.go{background:var(--lp-oat);color:var(--lp-ink);border:1px solid var(--lp-line)}
+#mobile-nav{display:none}
+body .hdr-actions,body .card-actions,body .gen-row{gap:12px;flex-wrap:wrap}
+@media(max-width:760px){
+ body :is(button,.btn-enter,.btn-lan,.btn-ghost,.lang-opt,#theme){min-height:44px;min-width:44px}
+ #ask{margin:auto 0 0;width:100%;max-width:none;border-radius:20px 20px 0 0;padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+ #ask button{flex:1}
+ .box form .submit-btn{position:sticky;bottom:calc(12px + env(safe-area-inset-bottom));width:100%}
+ body .card-actions{display:grid;gap:12px}
+ body .gen-row .btn-primary{width:100%}
+ body .panel td button{margin-block:6px}
+ body .card .btn-del{margin-left:auto}
+ body .wrap:has(.token-bar){display:flex;flex-direction:column}
+ body .token-bar{order:3;margin-top:24px}
+ body .new-secret{order:4}
+ body:has(#mobile-nav){padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+ #mobile-nav{position:fixed;inset:auto 0 0;z-index:20;display:flex;gap:12px;background:var(--lp-card);border-top:1px solid var(--lp-line);padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+ #mobile-nav a{flex:1;display:grid;place-items:center;text-decoration:none;color:var(--lp-muted);min-height:44px;border-radius:12px}
+ #mobile-nav a[aria-current]{color:var(--lp-rust);background:var(--lp-oat)}
+ .wrap :is(.grid,.empty,.panel,.token-bar){scroll-margin-block:16px 100px}
+ body .wrap{padding-bottom:calc(32px + env(safe-area-inset-bottom))}
+ body .grid .card .btn-enter{background:var(--lp-oat);color:var(--lp-ink)}
+ body .grid .card:nth-child(1 of :not(.offline,.self-host)) .btn-enter{background:#ae472a;color:white}
+}
+</style>
+"""
+
+UI_BODY = """
+<dialog id="ask" aria-labelledby="question"><p id="question"></p><form method="dialog">
+<button autofocus value="no"></button><button value="yes"></button></form></dialog>
+<script>
+const rootEl=document.documentElement;
+const words=({"zh-CN":["取消","确认","明亮","暗色"],"zh-TW":["取消","確認","明亮","暗色"],ja:["キャンセル","確認","ライト","ダーク"]})[rootEl.lang]||["Cancel","Confirm","Light","Dark"];
+const askBox=document.getElementById("ask");
+askBox.querySelectorAll("button").forEach((b,i)=>b.textContent=words[i]);
+async function runOnce(button,action){
+ if(button.disabled)return;
+ button.disabled=true;
+ button.setAttribute("aria-busy","true");
+ try {await action()} finally {button.disabled=false;button.removeAttribute("aria-busy")}
+}
+document.getElementById("invNote")?.addEventListener("keydown",e=>{
+ if(e.key==="Enter" && !e.isComposing)document.querySelector(".btn-primary")?.click();
+});
+function ask(message){
+ if(!askBox || typeof askBox.showModal!=="function")return Promise.resolve(window.confirm(message));
+ if(askBox.open)return Promise.resolve(false);
+ askBox.returnValue="";
+ document.getElementById("question").textContent=message;
+ return new Promise(resolve=>{
+   askBox.addEventListener("close",()=>resolve(askBox.returnValue==="yes"),{once:true});
+   try { askBox.showModal(); } catch { resolve(window.confirm(message)); }
+ });
+}
+const portal=document.querySelector(".token-bar");
+const panels=Array.from(document.querySelectorAll(".wrap .panel"));
+if(portal || panels.length>=2){
+ const nav=document.createElement("nav");
+ nav.id="mobile-nav";
+ const targets=[document.querySelector("header"),...(portal?[document.querySelector(".grid,.empty"),portal]:panels)].filter(Boolean);
+ const names=({"zh-CN":["概览","设备","令牌"],"zh-TW":["概覽","裝置","權杖"],ja:["概要","端末","トークン"]})[rootEl.lang]||["Overview","Devices","Token"];
+ targets.forEach((target,i)=>{
+   const a=document.createElement("a");
+   target.id ||= "section-"+i;
+   a.href="#"+target.id;
+   const heading=(i>0 && !portal) ? (target.querySelector("h2,h3")?.textContent||"").trim() : "";
+   a.textContent=heading ? (heading.length>8 ? heading.slice(0,8) : heading) : (names[i]||("Section "+(i+1)));
+   if(!i)a.setAttribute("aria-current","location");
+   a.onclick=()=>{
+     nav.querySelector("[aria-current]")?.removeAttribute("aria-current");
+     a.setAttribute("aria-current","location");
+   };
+   nav.append(a);
+ });
+ if(targets.length>=2)document.body.append(nav);
+}
+const theme=document.createElement("button");
+theme.type="button";theme.id="theme";
+function paintTheme(){theme.textContent=rootEl.dataset.theme==="dark"?"☀ "+words[2]:"☾ "+words[3]}
+theme.onclick=()=>{setTheme(rootEl.dataset.theme==="dark"?"light":"dark");paintTheme()};
+paintTheme();
+const langBox=document.querySelector(".lang-wrap");
+if(langBox?.classList.contains("fixed-tr"))langBox.prepend(theme);
+else if(langBox)langBox.before(theme);
+else document.body.prepend(theme);
+document.addEventListener("submit",async e=>{
+ const form=e.target;
+ if(form===askBox.querySelector("form"))return;
+ if(form.action.endsWith("/logout")){
+   e.preventDefault();
+   if(!await ask(form.innerText.trim()+"？"))return;
+   form.submit();
+ }
+ if(!e.defaultPrevented && e.submitter)e.submitter.disabled=true;
+});
+window.addEventListener("pageshow",()=>document.querySelectorAll("button[type=submit]:disabled").forEach(b=>b.disabled=false));
+</script>
+"""
+
 EDITORIAL_CSS = """
   :root {
     --lp-paper:#f9f8f5; --lp-oat:#f0eee6; --lp-card:#fffefa; --lp-line:#e5e3db;
@@ -210,6 +346,7 @@ def render_login(
   {_captcha_css()}
   {EDITORIAL_CSS}
 </style>
+{UI_HEAD}
 </head>
 <body>
   {render_lang_switcher(lang, fixed=True)}
@@ -229,6 +366,7 @@ def render_login(
   </form>
   {_captcha_js(lang)}
   {LANG_SWITCHER_JS}
+{UI_BODY}
 </body>
 </html>"""
 
@@ -386,6 +524,7 @@ def render_register(
   {_captcha_css()}
   {EDITORIAL_CSS}
 </style>
+{UI_HEAD}
 </head>
 <body>
   {render_lang_switcher(lang, fixed=True)}
@@ -411,6 +550,7 @@ def render_register(
   {_pw_strength_js(lang)}
   {_captcha_js(lang)}
   {LANG_SWITCHER_JS}
+{UI_BODY}
 </body>
 </html>"""
 
@@ -458,6 +598,7 @@ def render_setup(title: str, error: str = "", lang: str = "zh-CN") -> str:
   {_pw_strength_css()}
   {EDITORIAL_CSS}
 </style>
+{UI_HEAD}
 </head>
 <body>
   {render_lang_switcher(lang, fixed=True)}
@@ -480,6 +621,7 @@ def render_setup(title: str, error: str = "", lang: str = "zh-CN") -> str:
   </form>
   {_pw_strength_js(lang)}
   {LANG_SWITCHER_JS}
+{UI_BODY}
 </body>
 </html>"""
 
@@ -529,6 +671,7 @@ def render_token_once(title: str, username: str, plain_token: str, is_admin: boo
   a.go.admin {{ background: var(--lp-rust); color: #fff; }}
   {EDITORIAL_CSS}
 </style>
+{UI_HEAD}
 </head>
 <body>
   {render_lang_switcher(lang, fixed=True)}
@@ -551,6 +694,7 @@ async function copyIt() {{
 }}
 </script>
 {LANG_SWITCHER_JS}
+{UI_BODY}
 </body>
 </html>"""
 
@@ -614,7 +758,7 @@ def render_portal(
                 f'<a class="btn-lan" href="{lan_url}" data-lan-url="{lan_url}" data-lan-ip="{lan_ip}" data-same-lan="{same_lan}" target="_blank" rel="noopener">{html.escape(tr(lang, "portal_enter_lan"))}</a>'
             )
         else:
-            enter_btn = f'<a class="btn-enter disabled" href="{href}">{html.escape(tr(lang, "portal_dev_offline"))}</a>'
+            enter_btn = f'<a class="btn-enter disabled" aria-disabled="true">{html.escape(tr(lang, "portal_dev_offline"))}</a>'
         cards_html.append(f"""
         <div class="{card_cls}" data-node-id="{nid}" data-bridge-port="{bridge_port}">
           <div class="card-top">
@@ -623,7 +767,7 @@ def render_portal(
               {ver_badge}
               {self_badge}
             </div>
-            <button class="btn-del" type="button" title="{html.escape(tr(lang, "portal_remove_title"))}" data-id="{nid}" data-name="{name}" onclick="delNode(this)">{html.escape(tr(lang, "portal_remove"))}</button>
+            <button class="btn-del" type="button" title="{html.escape(tr(lang, "portal_remove_title"))}" data-id="{nid}" data-name="{name}" onclick="runOnce(this,()=>delNode(this))">{html.escape(tr(lang, "portal_remove"))}</button>
           </div>
           <div class="name"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M12 17v4m-5 0h10"/></svg>{name}</div>
           <div class="meta">{html.escape(tr(lang, "portal_node_meta", nid=nid))}</div>
@@ -754,6 +898,7 @@ def render_portal(
   .empty-sub {{ font-size: 13px; color: var(--lp-muted); line-height: 1.7; }}
   {EDITORIAL_CSS}
 </style>
+{UI_HEAD}
 </head>
 <body>
   <div class="wrap">
@@ -765,9 +910,10 @@ def render_portal(
       <div class="hdr-actions">
         {admin_btn}
         <a class="btn-ghost" href="/">{html.escape(tr(lang, "portal_refresh"))}</a>
+        <details><summary title="{html.escape(tr(lang, 'portal_logout'))}">⋯</summary>
         <form method="post" action="/lp-auth/logout" style="margin:0">
           <button class="btn-ghost" type="submit">{html.escape(tr(lang, "portal_logout"))}</button>
-        </form>
+        </form></details>
         {render_lang_switcher(lang, fixed=False)}
       </div>
     </header>
@@ -778,7 +924,7 @@ def render_portal(
         <span class="token-val">{tok_preview}</span>
       </div>
       <div>
-        <button type="button" class="btn-sm danger" onclick="resetTok()">{html.escape(tr(lang, "portal_tok_reset_btn"))}</button>
+        <button type="button" class="btn-sm danger" onclick="runOnce(this,()=>resetTok())">{html.escape(tr(lang, "portal_tok_reset_btn"))}</button>
       </div>
     </div>
 
@@ -793,7 +939,7 @@ async function copyText(t) {{
   catch(e) {{ prompt(L.fallback, t); }}
 }}
 async function resetTok() {{
-  if (!confirm(L.resetConfirm)) return;
+  if (!await ask(L.resetConfirm)) return;
   const r = await fetch('/lp-api/me/reset-token', {{ method: 'POST' }});
   if (!r.ok) {{ alert(L.resetFail + r.status); return; }}
   const d = await r.json();
@@ -817,7 +963,7 @@ async function delNode(btn) {{
   const id = btn.dataset.id;
   const name = btn.dataset.name;
   const msg = L.delNodeConfirm.replace('{{name}}', name).replace('{{id}}', id);
-  if (!confirm(msg)) return;
+  if (!await ask(msg)) return;
   const r = await fetch('/lp-api/nodes/' + encodeURIComponent(id) + '/delete', {{ method: 'POST' }});
   if (r.ok) location.reload();
   else alert(L.delFail + r.status);
@@ -959,6 +1105,7 @@ async function delNode(btn) {{
 }})();
 </script>
 {LANG_SWITCHER_JS}
+{UI_BODY}
 </body>
 </html>"""
 
@@ -998,8 +1145,8 @@ def render_admin(
             toggle_txt = html.escape(tr(lang, "act_enable" if disabled else "act_disable"))
             toggle_act = "enable" if disabled else "disable"
             ops = (
-                f'<button class="btn-sm" type="button" data-user="{uname}" data-act="{toggle_act}" onclick="userAct(this)">{toggle_txt}</button> '
-                f'<button class="btn-sm danger" type="button" data-user="{uname}" data-act="delete" onclick="userAct(this)">{html.escape(tr(lang, "act_delete"))}</button>'
+                f'<button class="btn-sm" type="button" data-user="{uname}" data-act="{toggle_act}" onclick="runOnce(this,()=>userAct(this))">{toggle_txt}</button> '
+                f'<button class="btn-sm danger" type="button" data-user="{uname}" data-act="delete" onclick="runOnce(this,()=>userAct(this))">{html.escape(tr(lang, "act_delete"))}</button>'
             )
         user_rows.append(
             f"<tr><td><strong>{uname}</strong></td><td>{role}</td><td>{inv_cell}</td><td>{st_html}</td>"
@@ -1016,7 +1163,7 @@ def render_admin(
         max_att = int(inv.get("max_attempts", 5))
         warn = tr(lang, "admin_inv_dup_warn", att=att, max_att=max_att) if att > 0 else ""
         st = f'<span class="tag green">{html.escape(tr(lang, "admin_inv_unused") + warn)}</span>'
-        ops = f'<button class="btn-sm danger" type="button" data-inv="{inv_id}" onclick="revokeInv(this)">{html.escape(tr(lang, "admin_inv_revoke"))}</button>'
+        ops = f'<button class="btn-sm danger" type="button" data-inv="{inv_id}" onclick="runOnce(this,()=>revokeInv(this))">{html.escape(tr(lang, "admin_inv_revoke"))}</button>'
         inv_rows.append(f"<tr><td><code>{preview}</code></td><td>{note}</td><td>{st}</td><td>{created}</td><td>{ops}</td></tr>")
 
     total_act = total_active_invites if total_active_invites is not None else len(invites)
@@ -1100,6 +1247,7 @@ def render_admin(
   .muted {{ color: var(--lp-muted); }}
   {EDITORIAL_CSS}
 </style>
+{UI_HEAD}
 </head>
 <body>
   <div class="wrap">
@@ -1108,7 +1256,7 @@ def render_admin(
         <h1>{html.escape(tr(lang, "admin_heading"))}</h1>
         <div class="note" style="margin:4px 0 0">{html.escape(tr(lang, "admin_sub", admin=admin_user))}</div>
       </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
         <a class="btn-ghost" href="/">{html.escape(tr(lang, "admin_back"))}</a>
         <a class="btn-ghost" href="/admin">{html.escape(tr(lang, "admin_refresh"))}</a>
         {render_lang_switcher(lang, fixed=False)}
@@ -1119,7 +1267,7 @@ def render_admin(
       <h2>{html.escape(tr(lang, "admin_inv_title"))}</h2>
       <div class="gen-row">
         <input id="invNote" type="text" placeholder="{html.escape(tr(lang, "admin_inv_note_ph"))}">
-        <button type="button" class="btn-primary" onclick="genInvite()">{html.escape(tr(lang, "admin_inv_gen_btn"))}</button>
+        <button type="button" class="btn-primary" onclick="runOnce(this,()=>genInvite())">{html.escape(tr(lang, "admin_inv_gen_btn"))}</button>
       </div>
       <div id="onceInv" class="once-box"></div>
       {more_inv_html}
@@ -1192,7 +1340,7 @@ async function copyText(t) {{
 }}
 async function revokeInv(btn) {{
   const id = btn.dataset.inv;
-  if (!confirm(L.revokeConfirm)) return;
+  if (!await ask(L.revokeConfirm)) return;
   const r = await fetch('/lp-api/admin/invites/' + encodeURIComponent(id) + '/revoke', {{ method: 'POST' }});
   if (r.ok) location.reload();
   else alert(L.revokeFail + r.status);
@@ -1204,12 +1352,13 @@ async function userAct(btn) {{
   const msg = act === 'delete'
     ? L.userDelConfirm.replace('{{u}}', uname)
     : L.userActConfirm.replace('{{u}}', uname).replace('{{act}}', actName);
-  if (!confirm(msg)) return;
+  if (!await ask(msg)) return;
   const r = await fetch('/lp-api/admin/users/' + encodeURIComponent(uname) + '/' + act, {{ method: 'POST' }});
   if (r.ok) location.reload();
   else alert(L.opFail + r.status);
 }}
 </script>
 {LANG_SWITCHER_JS}
+{UI_BODY}
 </body>
 </html>"""

@@ -28,6 +28,19 @@
   var PATH = location.pathname || "";
   var NM = PATH.match(/^\/n\/([^/]+)/);
   var NODE_ID = NM ? decodeURIComponent(NM[1]) : "";
+  const htmlRoot = document.documentElement;
+  try { htmlRoot.dataset.lpTheme = localStorage.getItem("lp_theme") || "light"; } catch {}
+  function themeLabel() {
+    const dark = htmlRoot.dataset.lpTheme === "dark";
+    const pair = LANG.startsWith("zh") ? ["暗色","明亮"] : LANG === "ja" ? ["ダーク","ライト"] : ["Dark","Light"];
+    return dark ? "☀ " + pair[1] : "☾ " + pair[0];
+  }
+  function switchTheme(e, btn) {
+    const mode = htmlRoot.dataset.lpTheme === "dark" ? "light" : "dark";
+    htmlRoot.dataset.lpTheme = mode;
+    try { localStorage.setItem("lp_theme", mode); } catch {}
+    btn.textContent = themeLabel();
+  }
   var theme = document.createElement("style");
   theme.id = "lp-paper-theme";
   theme.textContent = `
@@ -206,6 +219,47 @@
     background:#34312bf5!important;color:#fff8ef!important;border-color:#ffffff35!important;box-shadow:none!important;backdrop-filter:none!important
   }
   #lp-esc-hold-bar {background:var(--lp-clay)!important}
+  :root[data-lp-theme=dark] {
+    color-scheme:dark;--lp-paper:#14191e;--lp-oat:#29323b;--lp-card:#1e252c;--lp-line:#414c57;
+    --lp-ink:#f5efe6;--lp-muted:#bbc2ca;--lp-clay:#f09b78;--lp-rust:#e98968;
+    --lp-green:#98dfb8;--lp-sage:#233d36;--lp-peach:#482f29;--lp-red:#ffa29b
+  }
+  html #lp-tc-ball,html #lp-sidebar-handle{background:var(--lp-card)!important;opacity:.68}
+  html #lp-tc-ball:hover,html #lp-sidebar-handle:hover{opacity:1}
+  html :is(#lp-tc-menu,#lp-mode-menu,#lp-afk-menu,#sidebar-parent,#lp-tc-drawer){
+    background:var(--lp-card)!important;backdrop-filter:none!important
+  }
+  #lp-confirm{background:var(--lp-card);color:var(--lp-ink);padding:24px;border:1px solid var(--lp-line);border-radius:18px}
+  #lp-confirm::backdrop{background:#11182788}
+  #lp-confirm form,html #lp-tc-drawer .lp-dfoot{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:12px}
+  #lp-confirm p{width:100%;margin:0 0 12px}
+  #lp-confirm button,#lp-theme-btn{border-radius:10px;background:var(--lp-oat);color:var(--lp-ink);border:1px solid var(--lp-line);padding:10px 16px;cursor:pointer}
+  #lp-confirm button:last-child,html #lp-tc-drawer button.lp-danger,html #lp-tc-editbar #lpe-rst,html #sidebar-parent button.lp-interrupt{
+    color:var(--lp-red)!important;border-color:currentColor!important;background:transparent!important
+  }
+  html #lp-tc-drawer button.lp-danger{flex-basis:100%}
+  html #lp-tc-editbar.open{display:grid;grid-template-columns:repeat(4,auto);gap:12px}
+  html #lp-tc-editbar summary{cursor:pointer;min-width:48px;min-height:48px;display:grid;place-items:center}
+  html #lp-tc-editbar details[open] button{display:block;width:100%;margin-top:12px}
+  html #lp-tc-editbar details{grid-column:3;grid-row:1}
+  html #lp-tc-editbar #lpe-snap{grid-column:1;grid-row:2}
+  html #lp-tc-editbar #lpe-done{grid-row:1}
+  html #lp-tc-editbar #lpe-done{grid-column:4}
+  html #lp-tc-menu .lp-g2,html #lp-afk-menu .lp-g2{gap:12px;margin-bottom:12px}
+  html body :is(#sidebar-parent,#lp-confirm,#lp-tc-menu,#lp-tc-drawer,#lp-plugin-mgr,#lp-gp-pop,#lp-tc-editbar) :focus{
+    outline:3px solid var(--lp-clay)!important;outline-offset:2px!important
+  }
+  button:active{filter:brightness(.78)}
+  button:disabled,button[aria-busy=true]{opacity:.55;cursor:wait}
+  #lp-actions{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);font:12px system-ui;color:white;background:#101828ac;padding:5px 12px;border-radius:16px;pointer-events:none;z-index:89000;white-space:nowrap}
+  @media(max-width:600px) and (orientation:portrait){
+    :is(#lp-tc-menu,#lp-mode-menu,#lp-afk-menu,#lp-tc-editbar,#lp-tc-drawer,#lp-confirm,#lp-gp-pop,#sidebar-parent) button{min-height:42px!important}
+    #lp-confirm,html :is(#lp-tc-menu,#lp-mode-menu,#lp-afk-menu,#lp-tc-drawer).open{
+      top:auto!important;left:0!important;bottom:0!important;transform:none!important;width:100%!important;max-width:none!important;
+      box-sizing:border-box;margin:0;max-height:85dvh!important;overflow:auto;padding-bottom:calc(16px + env(safe-area-inset-bottom))!important
+    }
+    #lp-confirm button{flex:1}
+  }
   @media(max-width:540px){
     .lp-index .settings .input-div:has(>#lp-set-conn-pref) {flex-wrap:wrap!important}
     .lp-index #root .settings #lp-set-conn-pref {width:100%!important;max-width:none!important}
@@ -675,6 +729,144 @@
   //    local cursor, triggers BEFORE Chrome's ~1.2s exit-fullscreen hold, and does NOT
   //    send a stray Esc to the remote game).
   //  - When a local popup/modal or the sidebar itself is already open: Esc closes it.
+  function setupNavigation() {
+    const hint = document.createElement("div");
+    hint.id = "lp-actions";
+    hint.hidden = true;
+    document.body.append(hint);
+    let device = matchMedia("(pointer:coarse)").matches ? "touch" : "mouse";
+    function panel() {
+      return document.querySelector("#lp-confirm[open]") ||
+        document.querySelector("#lp-net-diag-modal.open,#lp-tc-drawer.open,#lp-tc-menu.open,#lp-gp-pop.open,#lp-afk-menu.open,#lp-mode-menu.open,#lp-plugin-mgr.open,#lp-gyro-panel.open") ||
+        (isSidebarOpen() && document.querySelector("#sidebar-parent"));
+    }
+    function syncHint() {
+      const box = panel();
+      hint.hidden = !box || device === "touch";
+      if (hint.hidden) return;
+      const zh = LANG.startsWith("zh");
+      hint.textContent = device === "pad" ? (zh ? "A 确认 · B 返回 · 十字键选择" : "A Select · B Back · D-Pad Move")
+        : (zh ? "Enter 确认 · Esc 返回 · 方向键选择" : "Enter Select · Esc Back · Arrows Move");
+    }
+    function show(type) {
+      if (type !== device) device = type;
+      syncHint();
+    }
+    window.addEventListener("pointerdown", e => show(e.pointerType), true);
+    function move(container,key) {
+      const controls = [...container.querySelectorAll("button:enabled,input:enabled,select:enabled,summary,a[href],[tabindex='0']")].filter(b=>b.getClientRects().length);
+      const current = document.activeElement;
+      if (!controls.includes(current)) return controls[0]?.focus();
+      const center = b => {const r=b.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]};
+      const [x,y] = center(current);
+      const horizontal = key==="Left" || key==="Right";
+      const sign = key==="Left" || key==="Up" ? -1 : 1;
+      let best, distance=Infinity;
+      for (const b of controls) {
+        const [u,v] = center(b);
+        const along = sign*(horizontal ? u-x : v-y);
+        const cross = horizontal ? v-y : u-x;
+        const score = Math.hypot(along,cross*2);
+        if (along>1 && score<distance) {best=b;distance=score}
+      }
+      best?.focus();
+    }
+    function page(step) {
+      const tabs = [...document.querySelectorAll("#lp-tc-menu.open,#lp-mode-menu.open,#lp-afk-menu.open")];
+      if (!tabs.length) return false;
+      const ids = ["lp-tc-menu","lp-mode-menu","lp-afk-menu"];
+      const next = ids[(ids.indexOf(tabs[0].id)+step+3)%3];
+      window.dispatchEvent(new CustomEvent("lp-page",{detail:next}));
+      return true;
+    }
+    window.addEventListener("keydown",e=>{
+      if (!e.isTrusted || e.altKey || e.ctrlKey || e.metaKey) return;
+      const box=panel();
+      // Never intercept Tab or any game key when no local overlay/sidebar is open!
+      if (!box) { if (!hint.hidden) hint.hidden = true; return; }
+      show("keys");
+      if (box.id==="lp-confirm" && e.key==="Escape") {
+        e.stopImmediatePropagation();box.close("no");syncHint();return;
+      }
+      if (e.target.matches?.("input,textarea,select,[contenteditable=true]")) return;
+      if (box.id==="lp-confirm" && e.key==="Tab") return;
+      if (e.key==="Tab" && box.id==="sidebar-parent") closeMoonlightSidebar();
+      else if (e.key.startsWith("Arrow")) move(box,e.key.slice(5));
+      else if (["KeyQ","KeyE"].includes(e.code) && box.id!=="lp-confirm" && page(e.code==="KeyQ"?-1:1)) {}
+      else if (["Enter"," "].includes(e.key) && box.contains(document.activeElement)) {
+        if (!e.repeat) document.activeElement.click();
+      } else return;
+      e.preventDefault();e.stopImmediatePropagation();
+      syncHint();
+    },true);
+    const approved = new WeakSet();
+    window.addEventListener("click",e=>{
+      const btn=e.target.closest?.("#sidebar-parent button");
+      if (!btn || approved.has(btn) || !btn.matches("[data-lp-native-exit='1']") && !/^(exit|quit|disconnect|退出|断开|斷開|終了|切断|salir)/i.test(btn.textContent.trim())) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (document.getElementById("lp-confirm")) return;
+      const dialog=document.createElement("dialog");
+      dialog.id="lp-confirm";
+      dialog.innerHTML='<form method="dialog"><p></p><button autofocus value="no"></button><button value="yes"></button></form>';
+      dialog.querySelector("p").textContent=btn.textContent.trim()+"?";
+      dialog.querySelector("button").textContent=LANG.startsWith("zh")?"取消":"Cancel";
+      dialog.querySelector("button:last-child").textContent=btn.textContent;
+      const host = (document.fullscreenElement && document.fullscreenElement.append) ? document.fullscreenElement : document.body;
+      host.append(dialog);
+      const approveClick = () => {
+        if (btn.isConnected) {
+          approved.add(btn);
+          try {btn.click()} finally {approved.delete(btn)}
+        }
+      };
+      dialog.onclose=()=>{
+        dialog.remove();
+        syncHint();
+        if(dialog.returnValue==="yes") approveClick();
+      };
+      try {
+        if (typeof dialog.showModal === "function") dialog.showModal();
+        else throw new Error("no showModal");
+      } catch {
+        dialog.remove();
+        syncHint();
+        if (window.confirm(btn.textContent.trim()+"?")) approveClick();
+        return;
+      }
+      syncHint();
+    },true);
+    let previous = [];
+    setInterval(()=>{
+      if (document.hidden || !document.hasFocus()) return;
+      const box=panel();
+      if (!box) {
+        if (!hint.hidden) hint.hidden = true;
+        previous = [];
+        return;
+      }
+      syncHint();
+      const pad = Array.from(navigator.getGamepads?.() || []).find(p=>p && p.mapping==="standard" && !p.id.includes("LumiNoxe Virtual"));
+      if (!pad) {previous=[];return}
+      const now=pad.buttons.map(b=>b.pressed);
+      now[12] ||= pad.axes[1]<-.6; now[13] ||= pad.axes[1]>.6;
+      now[14] ||= pad.axes[0]<-.6; now[15] ||= pad.axes[0]>.6;
+      const key=now.findIndex((v,i)=>v&&!previous[i]);
+      previous=now;
+      if (key<0) return;
+      show("pad");
+      if (key===1) {
+        if (box.id==="lp-confirm") box.close("no");
+        else if (box.id==="lp-net-diag-modal") box.classList.remove("open");
+        else if (box.id==="sidebar-parent") closeMoonlightSidebar();
+        else if (mgrOpen) closeManager();
+        else closeAllPopups();
+      } else if (key>=12 && key<=15) move(box,["Up","Down","Left","Right"][key-12]);
+      else if (key===0 && box.contains(document.activeElement)) document.activeElement.click();
+      else if (box.id!=="lp-confirm" && (key===4 || key===5)) page(key===4?-1:1);
+    },80);
+  }
+
   function setupEscLongPressSidebar() {
     if (!IS_STREAM) return;
     var HOLD_MS = 550;
@@ -1184,6 +1376,7 @@
           var t = (allBtns[j].textContent || "").trim().toLowerCase();
           if (t === "exit" || t.indexOf("退出") !== -1 || t.indexOf("終了") !== -1 || t.indexOf("salir") !== -1) {
             exitBtn = allBtns[j];
+            if (!exitBtn.classList.contains("lp-interrupt")) exitBtn.classList.add("lp-interrupt");
             break;
           }
         }
@@ -2123,6 +2316,8 @@
         syncSidebarAnchorToStream();
         syncTopToastOffset();
       }, 1500);
+      registerSidebarButton({id:"theme",order:94,render:b=>{if(b.textContent!==themeLabel()) b.textContent=themeLabel()},onClick:switchTheme});
+      setupNavigation();
       setupEscLongPressSidebar();
     } else if (IS_INDEX) {
       var mountTopBtn = function () {
@@ -2145,6 +2340,11 @@
           e.stopPropagation();
           openManager();
         });
+        const toggle = document.createElement("button");
+        toggle.id = "lp-theme-btn";
+        toggle.textContent = themeLabel();
+        toggle.onclick = e => switchTheme(e,toggle);
+        actions.append(toggle);
         var verBadge = document.getElementById("lp-client-ver-badge");
         if (verBadge && verBadge.parentElement === actions) {
           actions.insertBefore(btn, verBadge.nextSibling);

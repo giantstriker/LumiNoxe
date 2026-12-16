@@ -1107,7 +1107,7 @@
       gamepadType: "xbox",
       afkIdleSec: 120,
       afkBgSaver: true,
-      layout: makePreset("fps"),
+      layout: makePreset("pad"),
     };
   }
 
@@ -1124,6 +1124,7 @@
   let menuOpen = false;
   let gpPopOpen = false;
   let gpBusy = false;
+  let gpRequest = 0;
   let vkbdOpen = false;
   let selectedId = null;
 
@@ -1185,7 +1186,7 @@
     }
     for (const btn of state.layout.buttons) {
       const patch = skin[btn.id];
-      if (patch) {
+      if (patch && !btn.customBinding) {
         btn.label = patch.label;
         if (patch.color !== undefined) btn.color = patch.color;
         if (patch.action !== undefined) btn.action = patch.action;
@@ -1599,6 +1600,7 @@
       background-size: 20px 20px;
       pointer-events: auto;
     }
+    canvas, video, .lp-tc-btn, #lp-tc-ball {touch-action:none;user-select:none;-webkit-touch-callout:none}
     .lp-tc-btn {
       position: fixed; transform: translate(-50%, -50%);
       border: 1.5px solid rgba(226, 232, 240, 0.56);
@@ -2295,7 +2297,8 @@
     ball.style.display = shouldShow ? "flex" : "none";
     if (!shouldShow && gpPopOpen) toggleGpPop(false);
     ball.style.left = (state.ball?.x ?? 94) + "%";
-    ball.style.top = (state.ball?.y ?? 12) + "%";
+    const ballY = state.ball?.y ?? 12;
+    ball.style.top = (ballY === 12) ? "max(12%, calc(26px + env(safe-area-inset-top)))" : (ballY + "%");
     ball.classList.remove("gp-xbox", "gp-ps4", "gp-ns");
     const m = normalizeGamepadMode(state.gamepadType);
     ball.classList.add("gp-" + m);
@@ -2360,7 +2363,8 @@
   }
 
   async function syncSunshineGamepad(showStatus = false) {
-    if (!NODE_ID) return;
+    if (!NODE_ID || gpBusy) return;
+    const request = ++gpRequest;
     if (showStatus && gpPopOpen) renderGpPop(T.gp_syncing, false);
     try {
       const res = await fetch(`/lp-api/nodes/${encodeURIComponent(NODE_ID)}/gamepad`, {
@@ -2369,6 +2373,7 @@
         headers: { Accept: "application/json" },
       });
       const data = await res.json().catch(() => ({}));
+      if (request !== gpRequest || !controlsEnabled) return;
       if (res.ok && data && data.ok && data.gamepad) {
         const sunGp = String(data.gamepad).toLowerCase();
         let nextMode = state.gamepadType;
@@ -2398,6 +2403,7 @@
   async function switchSunshineGamepad(gp) {
     const mode = normalizeGamepadMode(gp);
     if (gpBusy) return;
+    ++gpRequest;
     gpBusy = true;
     renderGpPop(T.gp_switching, false);
 
@@ -2461,9 +2467,44 @@
     if (window.LumiNoxePlugins) window.LumiNoxePlugins.syncUiCursor();
   }
 
+  // Anchor factory controls to safe edges. Preserve saved and dragged positions.
+  function positionControl(el, item) {
+    el.style.left = item.x + "%";
+    el.style.top = item.y + "%";
+    if (state.layout.preset !== "pad" || item.moved) return;
+    const original = makePreset("pad");
+    const base = [...original.buttons, ...original.sticks].find(b => b.id === item.id);
+    if (!base || base.x !== item.x || base.y !== item.y) return;
+    const ps = state.gamepadType === "ps4", ns = state.gamepadType === "ns";
+    const compact = innerWidth < 640;
+    const outer = 100, inner = compact ? outer : (ns ? 268 : 252);
+    const high = compact ? 276 : Math.min(140, Math.max(100, innerHeight - 172)), low = 100;
+    const [dx,dy] = ({
+      p_a:[0,-60],p_b:[-60,0],p_x:[60,0],p_y:[0,60],
+      p_du:[0,60],p_dd:[0,-60],p_dl:[-60,0],p_dr:[60,0]
+    })[item.id] || [0,0];
+    const right = /^(p_[abyx]|p_rt|p_rb|p_st|st_r)$/.test(item.id);
+    const edge = right ? "right" : "left";
+    const aux = /^(p_[lr][tb]|p_bk|p_st)$/.test(item.id);
+    const outside = right ? item.id !== "st_r" : (item.id === "st_l") !== ps;
+    let x = (outside ? outer : inner) + dx;
+    let y = (outside ? (compact ? low : high) : (compact ? high : low)) + dy;
+    if (aux) {
+      x = /[lr]t$/.test(item.id) ? 44 : /[lr]b$/.test(item.id) ? 116 : (compact ? 96 : 196);
+      y = compact && x === 96 ? 112 : 44;
+    }
+    el.style.left = "auto";
+    el.style.top = "auto";
+    el.style[edge] = "calc(" + x + "px + env(safe-area-inset-" + edge + "))";
+    const vertical = aux ? "top" : "bottom";
+    el.style[vertical] = "calc(" + y + "px + env(safe-area-inset-" + vertical + "))";
+    el.style.translate = (right ? "100%" : "0") + (aux ? " 0" : " 100%");
+  }
+
   function renderOverlay() {
     if (!layer) return;
     // Clear old live DOM elements cleanly (callers switching layout already call releaseAllSynthetic())
+    if (activeResetters.size) releaseAllSynthetic();
     activeResetters.clear();
     layer.innerHTML = "";
     layer.className = editMode ? "lp-editing" : "";
@@ -2492,8 +2533,7 @@
     for (const st of state.layout.sticks) {
       const jEl = document.createElement("div");
       jEl.className = "lp-tc-joy" + (editMode ? " lp-edit-item" : "") + (editMode && selectedId === st.id ? " lp-tc-selected" : "");
-      jEl.style.left = st.x + "%";
-      jEl.style.top = st.y + "%";
+      positionControl(jEl, st);
       jEl.style.width = st.size + "px";
       jEl.style.height = st.size + "px";
       jEl.style.opacity = String(op);
@@ -2518,8 +2558,7 @@
       const sh = btn.shape || "circle";
       bEl.className = `lp-tc-btn sh-${sh}` + (editMode ? " lp-edit-item" : "") + (editMode && selectedId === btn.id ? " lp-tc-selected" : "");
       bEl.textContent = btn.label;
-      bEl.style.left = btn.x + "%";
-      bEl.style.top = btn.y + "%";
+      positionControl(bEl, btn);
       bEl.style.height = btn.size + "px";
       if (sh !== "pill") bEl.style.width = btn.size + "px";
       else bEl.style.minWidth = Math.max(42, Math.round(btn.size * 1.3)) + "px";
@@ -2679,6 +2718,7 @@
       if (!moved) return;
       const nx = Math.max(4, Math.min(96, (e.clientX / window.innerWidth) * 100));
       const ny = Math.max(7, Math.min(94, (e.clientY / window.innerHeight) * 100));
+      if (!isBall) { item.moved = true; el.style.translate = el.style.right = el.style.bottom = ""; }
       item.x = isBall ? Number(nx.toFixed(1)) : snapVal(nx);
       item.y = isBall ? Number(ny.toFixed(1)) : snapVal(ny);
       el.style.left = item.x + "%";
@@ -2714,7 +2754,8 @@
     if (editMode) renderOverlay();
   }
 
-  function openButtonDrawer(btn) {
+  function openButtonDrawer(original) {
+    const btn = {...original};
     selectedId = btn.id;
     renderOverlay();
 
@@ -2756,7 +2797,7 @@
         `<option value="square" ${btn.shape === "square" ? "selected" : ""}>${T.sh_square}</option>` +
         `</select>` +
         `<label>${T.size}: <span id="lpd-szv">${btn.size}</span>px</label>` +
-        `<input id="lpd-sz" type="range" min="28" max="84" value="${btn.size}">` +
+        `<input id="lpd-sz" type="range" min="48" max="84" value="${btn.size}">` +
         `<div class="lp-dfoot">` +
         `<button type="button" class="lp-danger" id="lpd-del">${T.delBtn}</button>` +
         `<button type="button" id="lpd-dup">${T.dupBtn}</button>` +
@@ -2794,7 +2835,8 @@
         btn.shape = ev.target.value;
         renderOverlay();
       });
-      drawer.querySelector("#lpd-del").addEventListener("click", () => {
+      drawer.querySelector("#lpd-del").addEventListener("click", async event => {
+      if (!await confirmChange(event.currentTarget.textContent)) return;
         state.layout.buttons = state.layout.buttons.filter((b) => b.id !== btn.id);
         saveState();
         closeDrawer();
@@ -2826,6 +2868,9 @@
         } else {
           btn.color = "";
         }
+        if (btn.action !== original.action || btn.label !== original.label) btn.customBinding = true;
+        else btn.color = original.color;
+        Object.assign(original,btn);
         saveState();
         closeDrawer();
       });
@@ -2835,7 +2880,8 @@
     drawer.classList.add("open");
   }
 
-  function openStickDrawer(st) {
+  function openStickDrawer(original) {
+    const st = {...original};
     selectedId = st.id;
     renderOverlay();
     drawer.innerHTML =
@@ -2865,7 +2911,8 @@
       st.kind = ev.target.value;
       renderOverlay();
     });
-    drawer.querySelector("#lpd-jdel").addEventListener("click", () => {
+    drawer.querySelector("#lpd-jdel").addEventListener("click", async event => {
+      if (!await confirmChange(event.currentTarget.textContent)) return;
       state.layout.sticks = state.layout.sticks.filter((s) => s.id !== st.id);
       saveState();
       closeDrawer();
@@ -2873,6 +2920,7 @@
     drawer.querySelector("#lpd-jok").addEventListener("click", () => {
       st.kind = drawer.querySelector("#lpd-sk").value;
       st.size = Number(jsEl.value) || 96;
+      Object.assign(original,st);
       saveState();
       closeDrawer();
     });
@@ -2906,14 +2954,19 @@
         `<div class="lp-err" id="lpd-err"></div>` +
         `<div class="lp-dfoot"><button type="button" class="lp-primary" id="lpd-impok" style="flex:1">${T.applyImport}</button></div>`;
       drawer.querySelector("#lpd-x").addEventListener("click", closeDrawer);
-      drawer.querySelector("#lpd-impok").addEventListener("click", () => {
+      drawer.querySelector("#lpd-impok").addEventListener("click", async event => {
+      if (!await confirmChange(event.currentTarget.textContent)) return;
         const raw = drawer.querySelector("#lpd-json").value.trim();
         try {
           const parsed = JSON.parse(raw);
           if (!parsed || !Array.isArray(parsed.buttons)) throw new Error("bad");
           if (!Array.isArray(parsed.sticks)) parsed.sticks = [];
+          for (const item of [...parsed.buttons, ...parsed.sticks]) {
+            if (!item || typeof item.id !== "string" || ![item.x,item.y,item.size].every(Number.isFinite)) throw new Error("bad");
+          }
           releaseAllSynthetic();
           state.layout = sanitizeLayout(parsed);
+          applyGamepadSkin(state.gamepadType);
           saveState();
           closeDrawer();
         } catch (_e) {
@@ -2942,6 +2995,21 @@
     if (ta) {
       try { ta.focus(); } catch (_e) {}
     }
+  }
+
+  function confirmChange(label) {
+    const dialog = document.createElement("dialog");
+    dialog.id = "lp-confirm";
+    const local = LANG.startsWith("zh");
+    dialog.innerHTML = '<form method="dialog"><p></p><button autofocus value="no"></button><button value="yes"></button></form>';
+    dialog.querySelector("p").textContent = label + (local ? "？当前布局将被修改。" : "? This changes your layout.");
+    dialog.querySelector("button").textContent = local ? "取消" : "Cancel";
+    dialog.querySelector("button:last-child").textContent = local ? "确认" : "Confirm";
+    document.body.append(dialog);
+    return new Promise(resolve => {
+      dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue === "yes"); };
+      dialog.showModal();
+    });
   }
 
   function renderMenu() {
@@ -2986,7 +3054,8 @@
       openPhoneIme();
     });
     for (const [id, pname] of [["#lpm-pad", "pad"], ["#lpm-fps", "fps"], ["#lpm-gacha", "gacha"], ["#lpm-desk", "desk"]]) {
-      menu.querySelector(id).addEventListener("click", () => {
+      menu.querySelector(id).addEventListener("click", async event => {
+        if (!await confirmChange(event.currentTarget.textContent)) return;
         // Release ALL pressed keys/mouse/sticks/gamepad BEFORE switching layouts so nothing ever sticks
         releaseAllSynthetic();
         state.layout = makePreset(pname);
@@ -3039,6 +3108,7 @@
       renderMenu();
       backdrop.classList.add("open");
       menu.classList.add("open");
+      menu.querySelector("button")?.focus();
     }
     if (window.LumiNoxePlugins && typeof window.LumiNoxePlugins.syncUiCursor === "function") {
       window.LumiNoxePlugins.syncUiCursor();
@@ -3094,6 +3164,7 @@
       renderAfkMenu();
       backdrop.classList.add("open");
       afkMenu.classList.add("open");
+      afkMenu.querySelector("button")?.focus();
     }
     if (window.LumiNoxePlugins) window.LumiNoxePlugins.syncUiCursor();
   }
@@ -3208,6 +3279,7 @@
       renderModeMenu();
       backdrop.classList.add("open");
       modeMenu.classList.add("open");
+      modeMenu.querySelector("button")?.focus();
     }
     if (window.LumiNoxePlugins) window.LumiNoxePlugins.syncUiCursor();
   }
@@ -3238,9 +3310,9 @@
       `<button type="button" id="lpe-add">${T.addBtn}</button>` +
       `<button type="button" id="lpe-stick">${T.addStick}</button>` +
       `<button type="button" id="lpe-snap" class="${state.snapGrid ? "lp-on" : ""}">${T.snap}</button>` +
-      `<button type="button" id="lpe-exp">${T.exportBtn}</button>` +
+      `<details><summary>⋯</summary><button type="button" id="lpe-exp">${T.exportBtn}</button>` +
       `<button type="button" id="lpe-imp">${T.importBtn}</button>` +
-      `<button type="button" id="lpe-rst">${T.reset}</button>` +
+      `<button type="button" id="lpe-rst">${T.reset}</button></details>` +
       `<button type="button" id="lpe-done" class="lp-primary">${T.doneEdit}</button>`;
 
     editBar.querySelector("#lpe-add").addEventListener("click", () => {
@@ -3263,7 +3335,8 @@
     });
     editBar.querySelector("#lpe-exp").addEventListener("click", () => openJsonDrawer("export"));
     editBar.querySelector("#lpe-imp").addEventListener("click", () => openJsonDrawer("import"));
-    editBar.querySelector("#lpe-rst").addEventListener("click", () => {
+    editBar.querySelector("#lpe-rst").addEventListener("click", async event => {
+      if (!await confirmChange(event.currentTarget.textContent)) return;
       releaseAllSynthetic();
       state.layout = makePreset(state.layout.preset || "fps");
       if (state.layout.preset === "pad") applyGamepadSkin(state.gamepadType);
@@ -4056,6 +4129,16 @@
     ball = document.createElement("div");
     ball.id = "lp-tc-ball";
     ball.textContent = "🎮";
+    ball.title = T.title;
+    ball.tabIndex = 0;
+    ball.setAttribute("role","button");
+    ball.setAttribute("aria-label",T.title);
+    ball.addEventListener("keydown",e=>{
+      if (e.key==="Enter" || e.key===" ") {
+        e.preventDefault();
+        if (!e.repeat) toggleGpPop();
+      }
+    });
     isolateFromStream(ball, false);
     bindEditDrag(ball, state.ball, () => {
       if (editMode) setEditMode(false);
@@ -4103,8 +4186,17 @@
 
     drawer = document.createElement("div");
     drawer.id = "lp-tc-drawer";
+    drawer.addEventListener("keydown",e=>{
+      if (e.key==="Enter" && !e.isComposing && e.target.id==="lpd-lbl") {
+        e.preventDefault();
+        drawer.querySelector("#lpd-ok")?.click();
+      }
+    });
     isolateFromStream(drawer, true);
 
+    document.addEventListener("contextmenu",e=>{
+      if (controlsEnabled && e.target.closest?.("canvas,video,#lp-tc-layer,#lp-tc-ball")) e.preventDefault();
+    },true);
     document.body.appendChild(layer);
     document.body.appendChild(ball);
     document.body.appendChild(gpBackdrop);
@@ -4121,7 +4213,7 @@
 
     // Allow Escape key to close menu / popover / drawer cleanly
     window.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
+      if (document.getElementById("lp-confirm") || e.key !== "Escape") return;
       if (gpPopOpen) {
         e.preventDefault();
         e.stopPropagation();
@@ -4421,10 +4513,30 @@
   }
 
   let tcInitialized = false;
+  let controlsEnabled = false;
+  window.addEventListener("lp-page", event => {
+    if (!controlsEnabled) return;
+    const open = {"lp-tc-menu":toggleMenu,"lp-mode-menu":toggleModeMenu,"lp-afk-menu":toggleAfkMenu}[event.detail];
+    if (open) open(true);
+  });
+  let _tcResizeTimer = 0;
+  let _tcLastW = window.innerWidth, _tcLastH = window.innerHeight;
+  window.addEventListener("resize", () => {
+    if (!controlsEnabled || state.layout.preset !== "pad") return;
+    if (Math.abs(window.innerWidth - _tcLastW) < 24 && Math.abs(window.innerHeight - _tcLastH) < 24) return;
+    clearTimeout(_tcResizeTimer);
+    _tcResizeTimer = setTimeout(() => {
+      if (!controlsEnabled || state.layout.preset !== "pad" || activeResetters.size) return;
+      _tcLastW = window.innerWidth;
+      _tcLastH = window.innerHeight;
+      renderOverlay();
+    }, 180);
+  });
   function startTouchControls() {
+    controlsEnabled = true;
     registerTouchSidebarButtons();
     if (tcInitialized) {
-      if (layer) layer.style.display = "";
+      renderOverlay();
       if (ball) renderBall();
       return;
     }
@@ -4433,6 +4545,7 @@
   }
 
   function teardownTouchControls() {
+    controlsEnabled = false;
     unregisterTouchSidebarButtons();
     closeAllCenterMenus();
     toggleVkbd(false);
