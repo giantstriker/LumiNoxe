@@ -2,58 +2,40 @@
 
 # LumiNoxe 服务端 (`giantsriker/luminoxe`)
 
-**[LumiNoxe](https://github.com/giantstriker/LumiNoxe)** 的单容器自建串流网关（内置 `luminoxe-hub` + `coturn`）——围绕 [Foundation Sunshine](https://github.com/AlkaidLab/foundation-sunshine)、[Moonlight Web Stream](https://github.com/MrCreativ3001/moonlight-web-stream) 与 [coturn](https://github.com/coturn/coturn) 编写的轻量级部署封装。
+**[LumiNoxe](https://github.com/giantstriker/LumiNoxe)** 的单容器自建云端网关（内置 `luminoxe-hub` + `coturn`）——基于 [Foundation Sunshine](https://github.com/AlkaidLab/foundation-sunshine)、[Moonlight Web Stream](https://github.com/MrCreativ3001/moonlight-web-stream) 与 [coturn](https://github.com/coturn/coturn)。
 
 - **支持架构**：`linux/amd64`、`linux/arm64`
-- **源码与 Windows 安装包**：https://github.com/giantstriker/LumiNoxe
+- **客户端与安装包**：[GitHub Releases](https://github.com/giantstriker/LumiNoxe/releases)（Windows `LumiNoxe-Setup.exe`、Android `Full` / `Direct` APK）
 
----
-
-## 一、推荐：一行命令快速部署（`install-server.sh`）
-
-直接复制运行，默认自动探测服务器公网 IP、生成随机 `TURN_PASS`、拉起单容器并做健康检查：
+## 一、一行命令部署（`install-server.sh`）
 
 ```bash
-# 极简部署（全自动默认端口）
+# 极简部署（自动探测公网 IPv4 并生成随机 TURN_PASS）
 curl -fsSL https://raw.githubusercontent.com/giantstriker/LumiNoxe/main/install-server.sh | sudo bash
 
-# 自定义端口、WebRTC 中继端口段与单账号并发数
+# 自定义端口、WebRTC UDP 中继端口段与单账号并发上限
 curl -fsSL https://raw.githubusercontent.com/giantstriker/LumiNoxe/main/install-server.sh \
-  | sudo bash -s -- \
-    --host 1.2.3.4 \
-    --hub-port 18000 \
-    --turn-port 43478 \
-    --relay-range 49160-49200 \
-    --max-streams 1
+  | sudo bash -s -- --host 1.2.3.4 --hub-port 18000 --turn-port 43478 --relay-range 49160-49200 --max-streams 1
 ```
-
-### 一键脚本参数说明
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `--host <IP>` | 自动探测公网 IPv4 | 云服务器公网 IP（`PUBLIC_HOST`），用于 `coturn` 外网宣告 |
-| `--hub-port <端口>` | `18000` | 宿主机本机反代端口（配合 Nginx `proxy_pass`） |
-| `--hub-bind <IP>` | `127.0.0.1` | Hub 监听地址（保持本机避免明文暴露公网） |
-| `--turn-port <端口>` | `43478` | `coturn` 监听端口（需在防火墙放行 `TCP + UDP`） |
-| `--relay-range <起-止>` | `49160-49200` | WebRTC 中继 UDP 端口段（如 `50000-50060`，需放行 `UDP`） |
-| `--turn-pass <密码>` | 自动随机 24 位 | `coturn` 内部密码（由服务端自动下发给客户端，无需手填） |
-| `--max-streams <数字>` | `1` | 单账号最大并发串流数（新串流顶掉旧串流；`0` 表示不限） |
-| `--no-coturn` | 默认开启 | 禁用内置 `coturn`（可配合 `--turn-host` 使用外部中继） |
+| `--host <IP>` | 自动探测 | 云服务器公网 IPv4（`PUBLIC_HOST`） |
+| `--hub-port <端口>` | `18000` | 宿主机 Nginx 反代端口 |
+| `--hub-bind <IP>` | `127.0.0.1` | Hub 监听地址（保持本机避免明文暴露） |
+| `--turn-port <端口>` | `43478` | `coturn` 监听端口（需放行 `TCP + UDP`） |
+| `--relay-range <起-止>` | `49160-49200` | WebRTC 中继 UDP 端口段 |
+| `--turn-pass <密码>` | 随机 24 位 | 内部 `coturn` 密码（重跑脚本自动保留） |
+| `--max-streams <数字>` | `1` | 单账号最大并发串流数（`0` 为不限） |
+| `--no-coturn` | 默认开启 | 禁用内置 `coturn`（可配合 `--turn-host`） |
 | `--dir <目录>` | `/opt/luminoxe-server` | 服务端部署目录 |
-| `--mirror <前缀>` | 无 | 可选 GitHub 加速前缀（如 `https://gh-proxy.com/`） |
-| `--upgrade` | 关闭 | 仅升级代码与容器，保留原有 `.env` 与用户数据 |
+| `--mirror <前缀>` | 无 | 可选 GitHub 加速前缀 |
+| `--upgrade` | 关闭 | 升级代码与容器并保留 `.env` 与数据 |
 
----
-
-## 二、直接拉取官方镜像运行（`docker run`）
-
-如果只需要直接跑容器（无需下载源码编译），执行以下命令即可：
+## 二、直接运行官方镜像（`docker run`）
 
 ```bash
-docker run -d \
-  --name luminoxe \
-  --restart unless-stopped \
-  --network host \
+docker run -d --name luminoxe --restart unless-stopped --network host \
   -v luminoxe-data:/data \
   -e PUBLIC_HOST=1.2.3.4 \
   -e TURN_PASS=ChangeMeStrongPass123 \
@@ -66,26 +48,13 @@ docker run -d \
   giantsriker/luminoxe:latest
 ```
 
-### 关键环境变量解释
+- **核心变量**：`PUBLIC_HOST`（公网 IPv4）、`TURN_PASS`（随机强密码）；可选 `ENABLE_COTURN=false`。
+- **网络与持久化**：需 `--network host` 以直接绑定 UDP 端口段；`-v luminoxe-data:/data` 保存账号、邀请码与设备状态。
 
-- `PUBLIC_HOST`（**必填**）：服务器公网 IPv4（不要填内网 IP，也不要带 `http://`）。
-- `TURN_PASS`（**必填**）：内部 `coturn` 中继密码，建议设随机强密码。
-- `HUB_LISTEN_HOST` / `HUB_LISTEN_PORT`：网关监听地址与端口，默认 `127.0.0.1:18000` 供宿主机 Nginx HTTPS 反代。
-- `TURN_PORT` / `TURN_MIN_PORT` / `TURN_MAX_PORT`：`coturn` 监听端口与 UDP 中继端口段（必须与云服务器安全组放行范围一致）。
-- `MAX_STREAMS_PER_USER`：同一账号最多允许同时运行的串流数（默认 `1`，新串流自动结束旧串流）。
-- `ENABLE_COTURN`：默认 `true`；设为 `false` 可关闭内置 `coturn`。
-- 必须使用 `--network host`（`coturn` 需要直接绑定宿主机 UDP 中继端口段），数据卷 `-v luminoxe-data:/data` 持久化账号、邀请码与节点信息。
+## 三、3 步完成接入
 
----
+1. **放行云防火墙**：`443/tcp`（Nginx HTTPS）、`43478/tcp+udp`、`49160-49200/udp`。
+2. **配置宿主机 Nginx**：HTTPS 反代并透传 WebSocket 至 `http://127.0.0.1:18000`（参考 [`server/nginx-existing-example.conf`](https://github.com/giantstriker/LumiNoxe/blob/main/server/nginx-existing-example.conf)）。
+3. **初始化接入**：访问 `https://<域名>/setup` 创建管理员账号后，在客户端切换至 **Hub 云私服模式** 一键接入。
 
-## 三、部署后 3 步完成接入
-
-1. **放行云防火墙端口**：`443/tcp`（Nginx HTTPS）、`43478/tcp+udp`（`TURN_PORT`）、`49160-49200/udp`（`relay-range`）。
-2. **配置宿主机 Nginx 反代**：将域名反代到 `http://127.0.0.1:18000` 并开启 WebSocket 透传（完整示例见 [`server/nginx-existing-example.conf`](https://github.com/giantstriker/LumiNoxe/blob/main/server/nginx-existing-example.conf)）。
-3. **初始化管理员**：浏览器访问 `https://<你的域名>/setup` 创建管理员账号，下载 [GitHub Releases](https://github.com/giantstriker/LumiNoxe/releases) 里的 Windows 客户端 `LumiNoxe-Setup.exe` 填入域名与个人密钥即可一键接入。
-
----
-
-## 开源协议
-
-本项目遵循 **GPL-3.0-or-later**，完整源码、客户端安装包与第三方开源归属见 [GitHub 仓库](https://github.com/giantstriker/LumiNoxe)（`LICENSE`、`NOTICE`、`THIRD_PARTY_LICENSES_cn.md`）。
+遵循 **GPL-3.0-or-later** 协议，完整条款与上游声明见 [GitHub 仓库](https://github.com/giantstriker/LumiNoxe)（`LICENSE`、`NOTICE_cn.md`、`THIRD_PARTY_LICENSES_cn.md`）。

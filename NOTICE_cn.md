@@ -47,4 +47,9 @@ LumiNoxe 仅是围绕 **Foundation Sunshine**、**Moonlight Web Stream（`moonli
   - `ClassicOldSong/moonlight-android` / Artemis（GPL-3.0）
   - `qiin2333/moonlight-vplus`（GPL-3.0）
 
+### 7. EasyTier（Direct 纯直连模式 P2P 发现与信令）
+- **上游仓库**：<https://github.com/EasyTier/EasyTier>
+- **协议**：Apache-2.0
+- **位置**：`.runtime/easytier/`（Windows 运行时）与 `android/app/src/directLicenses/EasyTier-LICENSE.txt`
+
 完整清单见 **[THIRD_PARTY_LICENSES_cn.md](./THIRD_PARTY_LICENSES_cn.md)**（英文版：[THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)）。

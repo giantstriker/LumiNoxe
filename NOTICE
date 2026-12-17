@@ -62,5 +62,10 @@ UPSTREAM SOFTWARE, ASSETS & ATTRIBUTION NOTICES
      * ClassicOldSong/moonlight-android / Artemis (GPL-3.0)
      * qiin2333/moonlight-vplus (GPL-3.0)
 
+7. EasyTier (decentralized Direct-mode signaling & mesh discovery)
+   - Upstream : https://github.com/EasyTier/EasyTier
+   - License  : Apache-2.0
+   - Location : .runtime/easytier/ (Windows) & android/app/src/directLicenses/EasyTier-LICENSE.txt
+
 For the complete upstream and dependency breakdown, see
 THIRD_PARTY_LICENSES.md (Chinese: THIRD_PARTY_LICENSES_cn.md).
