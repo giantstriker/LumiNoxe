@@ -1,0 +1,305 @@
+name: Build & Publish Nightly / Release
+
+on:
+  push:
+    branches: [ nightly ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Build channel"
+        type: choice
+        options: [ nightly, release ]
+        default: nightly
+      tag:
+        description: "Tag name when channel=release (e.g. v1.1.1)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.calc.outputs.channel }}
+      release_tag: ${{ steps.calc.outputs.release_tag }}
+      artifact_ver: ${{ steps.calc.outputs.artifact_ver }}
+      prerelease: ${{ steps.calc.outputs.prerelease }}
+    steps:
+      - name: Determine release channel and version
+        id: calc
+        shell: bash
+        run: |
+          if [[ "${{ github.ref_type }}" == "tag" && "${{ github.ref_name }}" == v* ]]; then
+            TAG="${{ github.ref_name }}"
+            CHAN="release"
+            PRE="false"
+            if [[ "$TAG" == *-* ]]; then PRE="true"; fi
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ github.event.inputs.channel }}" == "release" ]]; then
+            TAG="${{ github.event.inputs.tag }}"
+            if [[ -z "$TAG" ]]; then
+              echo "::error::tag input is required when channel=release"
+              exit 1
+            fi
+            CHAN="release"
+            PRE="false"
+            if [[ "$TAG" == *-* ]]; then PRE="true"; fi
+          else
+            TAG="nightly"
+            CHAN="nightly"
+            PRE="true"
+          fi
+          echo "channel=$CHAN" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "artifact_ver=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install hub & check dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r server/hub/requirements.txt cryptography dnslib
+
+      - name: Validate JS syntax & signed overlay manifest
+        run: |
+          for f in client/assets/web_overlay/*.js; do
+            node --check "$f"
+          done
+          python -B - << 'EOF'
+          import json
+          from pathlib import Path
+          from client.src.overlay_bundle import OVERLAY_REV, build_manifest_dict
+
+          d = Path("client/assets/web_overlay")
+          cur = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+          gen = build_manifest_dict(d, overlay_rev=OVERLAY_REV)
+          assert cur.get("overlay_rev") == gen.get("overlay_rev"), "overlay_rev mismatch"
+          assert cur.get("modules") == gen.get("modules"), "manifest.json out of sync with web_overlay JS"
+          print(f"manifest r{OVERLAY_REV} verified ({len(cur.get('modules', []))} modules)")
+          EOF
+
+      - name: Run Hub integration tests
+        run: python -B server/hub/test_hub.py
+
+  build-android:
+    needs: [ meta, test ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Prepare Release Keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/luminoxe-release.jks"
+            echo "LUMINOXE_KEYSTORE_PATH=$RUNNER_TEMP/luminoxe-release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 not set; APKs will use debug signing."
+          fi
+
+      - name: Build Full & Direct Android APKs
+        working-directory: android
+        env:
+          LUMINOXE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LUMINOXE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          LUMINOXE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle assembleFullRelease assembleLiteRelease --no-daemon
+
+      - name: Clean temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/luminoxe-release.jks"
+
+      - name: Collect & verify APKs
+        env:
+          VER: ${{ needs.meta.outputs.artifact_ver }}
+        run: |
+          mkdir -p dist-apk
+          FULL_SRC=$(find android/app/build/outputs/apk/full/release -name "*.apk" | head -n 1)
+          LITE_SRC=$(find android/app/build/outputs/apk/lite/release -name "*.apk" | head -n 1)
+          test -n "$FULL_SRC"
+          test -n "$LITE_SRC"
+          cp "$FULL_SRC" "dist-apk/LumiNoxe-Full-${VER}-arm64.apk"
+          cp "$LITE_SRC" "dist-apk/LumiNoxe-Direct-${VER}-lite-arm64.apk"
+          ls -lh dist-apk/
+          sha256sum dist-apk/*.apk
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name "apksigner" 2>/dev/null | head -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "dist-apk/LumiNoxe-Full-${VER}-arm64.apk"
+            "$APKSIGNER" verify --print-certs "dist-apk/LumiNoxe-Direct-${VER}-lite-arm64.apk"
+          fi
+
+      - name: Upload Android APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-android
+          path: dist-apk/*.apk
+          retention-days: 30
+
+  build-windows:
+    needs: [ meta, test ]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python client dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r client/requirements.txt
+
+      - name: Cache upstream Windows packages
+        uses: actions/cache@v4
+        with:
+          path: client/packages
+          key: win-pkgs-sunshine-2026.1202-mw-3.0.2
+
+      - name: Fetch missing upstream packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SUNSHINE_PORTABLE_URL: ${{ vars.SUNSHINE_PORTABLE_URL }}
+          MOONLIGHT_WEB_URL: ${{ vars.MOONLIGHT_WEB_URL }}
+        run: python -B .github/scripts/fetch_upstream_win_pkgs.py
+
+      - name: Run client source self-test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B client/run.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item client\luminoxe_client.json*, client\luminoxe_secrets.dpapi -ErrorAction SilentlyContinue
+
+      - name: Build Windows Installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B client/build_installer.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & 'client\build\onedir\LumiNoxeClient\LumiNoxeClient.exe' --self-test | Out-String | Write-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Copy-Item client\dist\LumiNoxe-Setup.exe "dist-win\LumiNoxe-Setup-${{ needs.meta.outputs.artifact_ver }}-win-x64.exe" -Force
+
+      - name: Upload Windows Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist-win/*.exe
+          retention-days: 30
+
+  build-server:
+    needs: [ meta, test ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Package Server bundle
+        env:
+          VER: ${{ needs.meta.outputs.artifact_ver }}
+        run: |
+          mkdir -p dist-server
+          tar -czf "dist-server/LumiNoxe-Server-${VER}.tar.gz" \
+            --exclude='server/**/__pycache__' \
+            --exclude='server/data' \
+            --exclude='server/hub/data' \
+            --exclude='server/.env' \
+            server/ LICENSE LICENSE_cn.md NOTICE NOTICE_cn.md
+
+      - name: Upload Server artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-server
+          path: dist-server/*.tar.gz
+          retention-days: 30
+
+  publish-release:
+    needs: [ meta, build-android, build-windows, build-server ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-stage
+          merge-multiple: true
+
+      - name: Compute SHA256SUMS.txt
+        run: |
+          cd release-stage
+          sha256sum LumiNoxe-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.release_tag }}
+          CHAN: ${{ needs.meta.outputs.channel }}
+          PRE: ${{ needs.meta.outputs.prerelease }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${SHA:0:7}"
+          if [[ "$CHAN" == "nightly" ]]; then
+            # Update rolling 'nightly' tag to latest nightly HEAD
+            git tag -f "$TAG" "$SHA"
+            git push -f origin "refs/tags/$TAG"
+            NOTES=$(printf "Rolling Nightly build from \`nightly\` branch (\`%s\`).\n\nIncludes:\n- Windows Setup (\`win-x64\`)\n- Android Full & Direct APKs (\`arm64-v8a\`)\n- Server deployment bundle (\`.tar.gz\`)\n- \`SHA256SUMS.txt\`" "$SHORT_SHA")
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "LumiNoxe Nightly ($SHORT_SHA)" --notes "$NOTES" --prerelease
+              gh release upload "$TAG" release-stage/* --clobber
+            else
+              gh release create "$TAG" release-stage/* --title "LumiNoxe Nightly ($SHORT_SHA)" --notes "$NOTES" --prerelease --latest=false
+            fi
+          else
+            FLAGS="--generate-notes"
+            if [[ "$PRE" == "true" ]]; then
+              FLAGS="$FLAGS --prerelease --latest=false"
+            else
+              FLAGS="$FLAGS --latest"
+            fi
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" release-stage/* --clobber
+            else
+              gh release create "$TAG" release-stage/* --title "LumiNoxe $TAG" $FLAGS
+            fi
+          fi

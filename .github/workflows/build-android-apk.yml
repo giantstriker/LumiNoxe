@@ -2,11 +2,12 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
-    paths:
-      - 'android/**'
-      - '.github/workflows/build-android-apk.yml'
+    inputs:
+      flavor:
+        description: "APK flavor to build"
+        type: choice
+        options: [ both, full, lite ]
+        default: both
 
 jobs:
   build-apk:
@@ -40,29 +41,44 @@ jobs:
             echo "has_release_key=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build installable Android APK
+      - name: Build installable Android APKs
         working-directory: android
         env:
           LUMINOXE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           LUMINOXE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           LUMINOXE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon
+          FLAVOR: ${{ github.event.inputs.flavor || 'both' }}
+        run: |
+          if [ "$FLAVOR" = "full" ]; then
+            gradle assembleFullRelease --no-daemon
+          elif [ "$FLAVOR" = "lite" ]; then
+            gradle assembleLiteRelease --no-daemon
+          else
+            gradle assembleFullRelease assembleLiteRelease --no-daemon
+          fi
 
       - name: Clean temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/luminoxe-release.jks"
 
-      - name: Rename and inspect APK
+      - name: Rename and inspect APKs
         run: |
           mkdir -p dist-apk
           VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android/app/build.gradle.kts | head -n 1)
-          APK_SRC=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          test -n "$APK_SRC"
-          cp "$APK_SRC" "dist-apk/LumiNoxe-Android-v${VER}.apk"
-          ls -lh "dist-apk/LumiNoxe-Android-v${VER}.apk"
-          sha256sum "dist-apk/LumiNoxe-Android-v${VER}.apk"
           APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name "apksigner" 2>/dev/null | head -n 1 || true)
-          if [ -n "$APKSIGNER" ]; then "$APKSIGNER" verify --print-certs "dist-apk/LumiNoxe-Android-v${VER}.apk"; fi
+          FULL_SRC=$(find android/app/build/outputs/apk/full/release -name "*.apk" 2>/dev/null | head -n 1 || true)
+          LITE_SRC=$(find android/app/build/outputs/apk/lite/release -name "*.apk" 2>/dev/null | head -n 1 || true)
+          if [ -n "$FULL_SRC" ]; then
+            cp "$FULL_SRC" "dist-apk/LumiNoxe-Full-v${VER}-arm64.apk"
+          fi
+          if [ -n "$LITE_SRC" ]; then
+            cp "$LITE_SRC" "dist-apk/LumiNoxe-Direct-v${VER}-lite-arm64.apk"
+          fi
+          ls -lh dist-apk/
+          sha256sum dist-apk/*.apk
+          if [ -n "$APKSIGNER" ]; then
+            for apk in dist-apk/*.apk; do "$APKSIGNER" verify --print-certs "$apk"; done
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
