@@ -31,4 +31,7 @@ COPY entrypoint.py ./
 
 # Supervise both `coturn` and `hub` with [coturn] / [hub] log prefixes.
 # 由 entrypoint.py 同时托管 coturn 与 hub，日志分别带 [coturn] / [hub] 前缀。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"HUB_LISTEN_PORT\", \"18000\")}/lp-api/health', timeout=3)" || exit 1
+
 CMD ["python", "entrypoint.py"]

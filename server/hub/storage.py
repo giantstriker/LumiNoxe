@@ -109,6 +109,7 @@ class HubStore:
         self._users: dict[str, dict[str, Any]] = self._load_json(self._users_path)
         self._invites: dict[str, dict[str, Any]] = self._load_json(self._invites_path)
         self._nodes: dict[str, dict[str, Any]] = self._load_json(self._nodes_path)
+        self._dummy_pw_record: dict[str, str] = hash_password("LumiNoxe-Dummy-Timing-Guard")
         self._migrate_plaintext_secrets()
 
     @staticmethod
@@ -323,6 +324,8 @@ class HubStore:
     def authenticate_user(self, username: str, password: str) -> dict[str, Any] | None:
         u = self._users.get((username or "").strip())
         if not u or u.get("disabled"):
+            # Spend equivalent scrypt work so unknown/disabled accounts do not leak via login latency.
+            verify_password(password, self._dummy_pw_record)
             return None
         if verify_password(password, u.get("password", {})):
             return dict(u)
@@ -332,6 +335,7 @@ class HubStore:
         uname = (username or "").strip()
         u = self._users.get(uname)
         if not u or u.get("disabled"):
+            await verify_password_async(password, self._dummy_pw_record, sem=self._pw_sem)
             return None
         pw_rec = dict(u.get("password") or {})
         if not await verify_password_async(password, pw_rec, sem=self._pw_sem):
@@ -484,6 +488,8 @@ class HubStore:
             if not u or u.get("role") == "admin":
                 return False
             u["disabled"] = bool(disabled)
+            if disabled:
+                u["session_epoch"] = int(u.get("session_epoch") or 0) + 1
             self._save_json(self._users_path, self._users)
             return True
 

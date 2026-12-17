@@ -389,8 +389,8 @@ class TunnelSession:
 
 
 # -------------------- Session Cookie (User-Bound HMAC) --------------------
-def _sign_session(secret: str, username: str, expires_at: int) -> str:
-    payload = f"{username}:{expires_at}"
+def _sign_session(secret: str, username: str, expires_at: int, epoch: int = 0) -> str:
+    payload = f"{username}:{expires_at}" if epoch <= 0 else f"{username}:{expires_at}:{epoch}"
     sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}.{sig}"
 
@@ -402,7 +402,18 @@ def current_user(request: web.Request) -> dict[str, Any] | None:
     payload, sig = token.rsplit(".", 1)
     if ":" not in payload:
         return None
-    uname, exp_s = payload.rsplit(":", 1)
+    parts = payload.split(":")
+    if len(parts) == 2:
+        uname, exp_s = parts
+        tok_epoch = 0
+    elif len(parts) == 3:
+        uname, exp_s, epoch_s = parts
+        try:
+            tok_epoch = int(epoch_s)
+        except ValueError:
+            return None
+    else:
+        return None
     try:
         exp = int(exp_s)
     except ValueError:
@@ -417,6 +428,8 @@ def current_user(request: web.Request) -> dict[str, Any] | None:
     u = store.get_user(uname)
     if not u or u.get("disabled"):
         return None
+    if tok_epoch != int(u.get("session_epoch") or 0):
+        return None
     return u
 
 
@@ -424,9 +437,12 @@ def _set_session_cookie(request: web.Request, resp: web.StreamResponse, username
     exp = int(time.time()) + COOKIE_TTL
     is_https = request.headers.get("X-Forwarded-Proto", request.scheme) == "https"
     secret: str = request.app["session_secret"]
+    store: HubStore = request.app["store"]
+    u = store.get_user(username)
+    epoch = int(u.get("session_epoch") or 0) if u else 0
     resp.set_cookie(
         COOKIE_NAME,
-        _sign_session(secret, username, exp),
+        _sign_session(secret, username, exp, epoch=epoch),
         max_age=COOKIE_TTL,
         httponly=True,
         samesite="Lax",

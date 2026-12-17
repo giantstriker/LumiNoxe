@@ -534,6 +534,85 @@ MOONLIGHT_JS_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] =
             ("A>200&&this.decoder.decodeQueueSize>2", "A>500&&this.decoder.decodeQueueSize>10"),
         ),
     ),
+    (
+        "webcodecs_video_error_recover",
+        (
+            (
+                'onError(e){var t;this.errored=!0,null===(t=this.logger)||void 0===t||t.debug(`VideoDecoder has an error ${"toString"in e?e.toString():`${e}`}`,{type:"fatal"}),console.error(e)}',
+                'onError(e){var t;const n=Date.now();(!this._lastErrAt||n-this._lastErrAt>4e3)&&(this._errCount=0);if(this._lastErrAt=n,this._errCount=(this._errCount||0)+1,this.config&&this._errCount<=5)try{return this.errored=!1,this.needsKeyFrame=!0,this.requestedIdr=!1,this._forceIdrOnce=!0,"closed"===this.decoder.state&&(this.decoder=new VideoDecoder({error:this.onError.bind(this),output:this.onOutput.bind(this)})),void(this.translator?(this.translator.setBaseConfig(this.config),console.warn("[LumiNoxe] VideoDecoder recovered (translator):",e)):(this.decoder.configure(this.config),console.warn("[LumiNoxe] VideoDecoder recovered:",e)))}catch(_re){}this.errored=!0,null===(t=this.logger)||void 0===t||t.debug(`VideoDecoder has an error ${"toString"in e?e.toString():`${e}`}`,{type:"fatal"}),console.error(e)}',
+            ),
+            (
+                'onError(t){var A;this.errored=!0,null===(A=this.logger)||void 0===A||A.debug(`VideoDecoder has an error ${"toString"in t?t.toString():`${t}`}`,{type:"fatal"}),console.error(t)}',
+                'onError(t){var A;const n=Date.now();(!this._lastErrAt||n-this._lastErrAt>4e3)&&(this._errCount=0);if(this._lastErrAt=n,this._errCount=(this._errCount||0)+1,this.config&&this._errCount<=5)try{return this.errored=!1,this.needsKeyFrame=!0,this.requestedIdr=!1,this._forceIdrOnce=!0,"closed"===this.decoder.state&&(this.decoder=new VideoDecoder({error:this.onError.bind(this),output:this.onOutput.bind(this)})),void(this.translator?(this.translator.setBaseConfig(this.config),console.warn("[LumiNoxe] VideoDecoder recovered (translator):",t)):(this.decoder.configure(this.config),console.warn("[LumiNoxe] VideoDecoder recovered:",t)))}catch(_re){}this.errored=!0,null===(A=this.logger)||void 0===A||A.debug(`VideoDecoder has an error ${"toString"in t?t.toString():`${t}`}`,{type:"fatal"}),console.error(t)}',
+            ),
+        ),
+    ),
+    (
+        "webcodecs_video_reset_and_idr_guard",
+        (
+            (
+                'reset(){var e;this.translator?this.config&&this.translator.setBaseConfig(this.config):(this.decoder.reset(),this.needsKeyFrame=!0,this.config?this.decoder.configure(this.config):null===(e=this.logger)||void 0===e||e.debug("Failed to configure VideoDecoder because of missing config",{type:"fatal"}))}',
+                'reset(){var e;"closed"===this.decoder.state&&(this.decoder=new VideoDecoder({error:this.onError.bind(this),output:this.onOutput.bind(this)})),this.translator?this.config&&this.translator.setBaseConfig(this.config):(this.decoder.reset(),this.needsKeyFrame=!0,this.config?this.decoder.configure(this.config):null===(e=this.logger)||void 0===e||e.debug("Failed to configure VideoDecoder because of missing config",{type:"fatal"}))}',
+            ),
+            (
+                'reset(){var t;this.translator?this.config&&this.translator.setBaseConfig(this.config):(this.decoder.reset(),this.needsKeyFrame=!0,this.config?this.decoder.configure(this.config):null===(t=this.logger)||void 0===t||t.debug("Failed to configure VideoDecoder because of missing config",{type:"fatal"}))}',
+                'reset(){var t;"closed"===this.decoder.state&&(this.decoder=new VideoDecoder({error:this.onError.bind(this),output:this.onOutput.bind(this)})),this.translator?this.config&&this.translator.setBaseConfig(this.config):(this.decoder.reset(),this.needsKeyFrame=!0,this.config?this.decoder.configure(this.config):null===(t=this.logger)||void 0===t||t.debug("Failed to configure VideoDecoder because of missing config",{type:"fatal"}))}',
+            ),
+        ),
+    ),
+    (
+        "webcodecs_video_force_idr_after_recover",
+        (
+            (
+                '"pollRequestIdr"in this.base&&"function"==typeof this.base.pollRequestIdr&&this.base.pollRequestIdr(...arguments)&&(e=!0),e&&(this.requestedIdr=!0),e}',
+                '"pollRequestIdr"in this.base&&"function"==typeof this.base.pollRequestIdr&&this.base.pollRequestIdr(...arguments)&&(e=!0),this._forceIdrOnce&&(this._forceIdrOnce=!1,e=!0),e&&(this.requestedIdr=!0),e}',
+            ),
+            (
+                '"pollRequestIdr"in this.base&&"function"==typeof this.base.pollRequestIdr&&this.base.pollRequestIdr(...arguments)&&(t=!0),t&&(this.requestedIdr=!0),t}',
+                '"pollRequestIdr"in this.base&&"function"==typeof this.base.pollRequestIdr&&this.base.pollRequestIdr(...arguments)&&(t=!0),this._forceIdrOnce&&(this._forceIdrOnce=!1,t=!0),t&&(this.requestedIdr=!0),t}',
+            ),
+        ),
+    ),
+    (
+        "webcodecs_video_cleanup_guard",
+        (
+            (
+                'cleanup(){if(this.decoder.close(),"cleanup"in this.base&&"function"==typeof this.base.cleanup)return this.base.cleanup(arguments)}',
+                'cleanup(){if("closed"!==this.decoder.state&&this.decoder.close(),"cleanup"in this.base&&"function"==typeof this.base.cleanup)return this.base.cleanup(arguments)}',
+            ),
+        ),
+    ),
+    (
+        "webcodecs_audio_error_recover",
+        (
+            (
+                'onError(e){var t;this.errored=!0,null===(t=this.logger)||void 0===t||t.debug(`AudioDecoder has an error ${"toString"in e?e.toString():`${e}`}`,{type:"fatal"}),console.error(e)}onOutput(e){this.base.submitSample(e)}setup(e){"setup"in this.base&&"function"==typeof this.base.setup&&this.base.setup(e),this.decoder.configure({codec:"opus",numberOfChannels:e.channels,sampleRate:e.sampleRate})}',
+                'onError(e){var t;const n=Date.now();(!this._audErrAt||n-this._audErrAt>4e3)&&(this._audErrCount=0);if(this._audErrAt=n,this._audErrCount=(this._audErrCount||0)+1,this._audioCfg&&this._audErrCount<=5)try{return this.errored=!1,this.isFirstPacket=!0,"closed"===this.decoder.state&&(this.decoder=new AudioDecoder({error:this.onError.bind(this),output:this.onOutput.bind(this)})),this.decoder.configure(this._audioCfg),void console.warn("[LumiNoxe] AudioDecoder recovered:",e)}catch(_ae){}this.errored=!0,null===(t=this.logger)||void 0===t||t.debug(`AudioDecoder has an error ${"toString"in e?e.toString():`${e}`}`,{type:"fatal"}),console.error(e)}onOutput(e){this.base.submitSample(e)}setup(e){"setup"in this.base&&"function"==typeof this.base.setup&&this.base.setup(e),this._audioCfg={codec:"opus",numberOfChannels:e.channels,sampleRate:e.sampleRate},this.decoder.configure(this._audioCfg)}',
+            ),
+            (
+                'onError(t){var A;this.errored=!0,null===(A=this.logger)||void 0===A||A.debug(`AudioDecoder has an error ${"toString"in t?t.toString():`${t}`}`,{type:"fatal"}),console.error(t)}onOutput(t){this.base.submitSample(t)}setup(t){"setup"in this.base&&"function"==typeof this.base.setup&&this.base.setup(t),this.decoder.configure({codec:"opus",numberOfChannels:t.channels,sampleRate:t.sampleRate})}',
+                'onError(t){var A;const n=Date.now();(!this._audErrAt||n-this._audErrAt>4e3)&&(this._audErrCount=0);if(this._audErrAt=n,this._audErrCount=(this._audErrCount||0)+1,this._audioCfg&&this._audErrCount<=5)try{return this.errored=!1,this.isFirstPacket=!0,"closed"===this.decoder.state&&(this.decoder=new AudioDecoder({error:this.onError.bind(this),output:this.onOutput.bind(this)})),this.decoder.configure(this._audioCfg),void console.warn("[LumiNoxe] AudioDecoder recovered:",t)}catch(_ae){}this.errored=!0,null===(A=this.logger)||void 0===A||A.debug(`AudioDecoder has an error ${"toString"in t?t.toString():`${t}`}`,{type:"fatal"}),console.error(t)}onOutput(t){this.base.submitSample(t)}setup(t){"setup"in this.base&&"function"==typeof this.base.setup&&this.base.setup(t),this._audioCfg={codec:"opus",numberOfChannels:t.channels,sampleRate:t.sampleRate},this.decoder.configure(this._audioCfg)}',
+            ),
+        ),
+    ),
+    (
+        "webcodecs_audio_cleanup_guard",
+        (
+            (
+                'cleanup(){"cleanup"in this.base&&"function"==typeof this.base.cleanup&&this.base.cleanup(),this.decoder.close()}',
+                'cleanup(){"cleanup"in this.base&&"function"==typeof this.base.cleanup&&this.base.cleanup(),"closed"!==this.decoder.state&&this.decoder.close()}',
+            ),
+        ),
+    ),
+    (
+        "audiocontext_resume_on_interaction",
+        (
+            (
+                'onUserInteraction(){if(this.hadUserInteraction=!0,"onUserInteraction"in this.base&&"function"==typeof this.base.onUserInteraction)return this.base.onUserInteraction(...arguments)}',
+                'onUserInteraction(){this.hadUserInteraction=!0;try{const e=this.base&&"function"==typeof this.base.getAudioContext&&this.base.getAudioContext();e&&"suspended"===e.state&&"function"==typeof e.resume&&e.resume().catch(function(){})}catch(_e){}if("onUserInteraction"in this.base&&"function"==typeof this.base.onUserInteraction)return this.base.onUserInteraction(...arguments)}',
+            ),
+        ),
+    ),
 )
 
 MOONLIGHT_STREAM_ICE_PATCH_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
