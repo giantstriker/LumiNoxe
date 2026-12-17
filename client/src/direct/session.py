@@ -176,12 +176,16 @@ class Host:
             msg = str(exc)
             if 'phone not enrolled' in msg:
                 self.notify('鉴权失败：请先用手机扫码并完成至少一次配对连接')
+            elif 'first binding requires phone code' in msg:
+                self.notify('鉴权失败：首次绑定桌面端必须填写手机 8 位动态验证码')
+            elif 'phone offline' in msg:
+                self.notify('鉴权失败：当前被控端已关闭免确认重连，需手机在线确认或输入 8 位动态码')
             elif 'invalid or reused token' in msg:
                 self.notify('鉴权失败：8 位动态验证码无效、已使用或时间偏差过大')
             elif 'expired ticket' in msg:
-                self.notify('鉴权失败：一次性授权令牌已过期，请重新签发')
+                self.notify('鉴权失败：首次配对授权令牌已过期，请重新签发')
             else:
-                self.notify('直连失败，请检查绑定、手机授权和网络')
+                self.notify('直连失败，请检查绑定、设备授权和网络')
         finally:
             self.handlers.discard(asyncio.current_task())
             self.attempts -= 1
@@ -314,7 +318,7 @@ async def join(profile, cache, tier, notify, ready, code='', approve=lambda _: F
         if remote_info_cb:
             remote_info_cb(remote)
         if profile['role'] == 'pc' and not code:
-            notify('等待手机确认')
+            notify('正在完成公钥信任校验并初始化通道...')
         ports = await link.bind_media()
         files = await asyncio.wait_for(gateway.sync(link, cache, profile['host'], notify), 90)
         server = gateway.Gateway(link, files, ports)

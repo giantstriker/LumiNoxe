@@ -161,14 +161,28 @@ async def accept(reader, writer, host, info, persist):
     if not peer.get('pub') and time.time() > peer['expires']:
         raise PermissionError('expired ticket')
     key = session_key(secret, ephemeral, req['dh'], nonce)
-    approval = role == 'pc' and not req['code']
-    if approval and not peer.get('pub'):
-        raise PermissionError('first binding requires phone code')
-    if role == 'pc' and not approval:
-        check_phone(host, req['code'], int(time.time()) // 30)
-    elif role == 'phone' and not any(secrets.compare_digest(token(secret, i), req['code'])
-                 for i in range(int(time.time()) // 30 - 2, int(time.time()) // 30 + 3)):
-        raise PermissionError('phone clock')
+    is_bound = bool(peer.get('pub'))
+    trust_bound = bool(host.get('trust_bound_pc', True))
+    code = str(req.get('code') or '').strip()
+    if role == 'pc':
+        if not is_bound:
+            if not code:
+                raise PermissionError('first binding requires phone code')
+            check_phone(host, code, int(time.time()) // 30)
+            approval = False
+        elif code:
+            check_phone(host, code, int(time.time()) // 30)
+            approval = False
+        elif trust_bound:
+            # Known Ed25519 pubkey already verified above with fresh nonce + X25519 secret
+            approval = False
+        else:
+            approval = True
+    else:
+        approval = False
+        if not any(secrets.compare_digest(token(secret, i), code)
+                   for i in range(int(time.time()) // 30 - 2, int(time.time()) // 30 + 3)):
+            raise PermissionError('phone clock')
     peer['pub'] = req['pub']
     persist(host)
     await send(writer, enc(key), 'ok', nonce)

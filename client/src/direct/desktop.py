@@ -357,6 +357,7 @@ class Desktop:
         self.host_endpoint_var = tk.StringVar(value='本地监听: 服务启动后显示本地与局域网 IP / 端口')
         self.remote_stream_url_var = tk.StringVar(value='本地入口: 建立 P2P 直连后显示 IP:端口 与 .localhost 别名')
         self.wan = tk.BooleanVar(value=True)
+        self.trust_bound_pc_var = tk.BooleanVar(value=bool(self.state.get('trust_bound_pc', True)))
         cfg_cur = load_config()
         self.autostart_var = tk.BooleanVar(value=bool(cfg_cur.register_autostart or is_hkcu_autostart_enabled()))
         self.user = tk.StringVar(value=self.state.get('user', ''))
@@ -650,7 +651,7 @@ class Desktop:
         self.et_scan_btn.grid(row=0, column=1, sticky='ew')
 
         pair_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=12, pady=10)
-        step_title(pair_card, 3, '控制端身份授权与配对', '未绑定前按有效期过期；任意设备首次绑定即永久锁定')
+        step_title(pair_card, 3, '控制端身份授权与配对', '首次绑定后永久锁定该设备公钥；可在下方开关控制重连时是否免动态码')
         ttl_row = tk.Frame(pair_card, bg=PALETTE['CARD'])
         ttl_row.pack(fill='x', pady=(0, 6))
         tk.Label(ttl_row, text='首次绑定有效期', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 8, 'bold')).pack(side='left')
@@ -664,6 +665,13 @@ class Desktop:
         )
         ttl_menu['menu'].configure(bg=PALETTE['CARD'], fg=PALETTE['INK'], activebackground=PALETTE['PEACH'], font=('Microsoft YaHei UI', 9))
         ttl_menu.pack(side='right', fill='x', expand=True, padx=(8, 0))
+        tk.Checkbutton(
+            pair_card, text='已绑定桌面端凭公钥直接重连（首次绑定仍须 8 位动态码）',
+            variable=self.trust_bound_pc_var,
+            command=self._on_toggle_trust_bound_pc,
+            bg=PALETTE['CARD'], fg=PALETTE['MUTED'], activebackground=PALETTE['CARD'],
+            selectcolor=PALETTE['PAPER'], font=('Microsoft YaHei UI', 8),
+        ).pack(anchor='w', pady=(0, 6))
         pair_row = tk.Frame(pair_card, bg=PALETTE['CARD'])
         pair_row.pack(fill='x')
         pair_row.columnconfigure(0, weight=1, uniform='auth_pair')
@@ -711,9 +719,9 @@ class Desktop:
         self.remote_hosts_list.pack(fill='x')
 
         remote_cred = tk.Frame(self.mode_remote, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=12, pady=10)
-        step_title(remote_cred, 1, '新增绑定与动态码验证', '填入一次性桌面端令牌（已绑定主机可直接点击上方磁贴连接）')
-        add_field(remote_cred, '被控端一次性授权令牌', self.ticket, True)
-        add_field(remote_cred, '移动端 8 位动态验证码（留空触发手机签名确认）', self.code)
+        step_title(remote_cred, 1, '新增绑定与重连验证', '首次需填入配对令牌 + 手机动态码；绑定后点上方磁贴直接用本地私钥重连')
+        add_field(remote_cred, '首次配对授权令牌（已绑定主机请留空）', self.ticket, True)
+        add_field(remote_cred, '手机 8 位动态码（已绑定且主机允许免确认时可留空）', self.code)
 
         remote_ctrl = tk.Frame(self.mode_remote, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=12, pady=10)
         tk.Label(remote_ctrl, text='步骤 2 · P2P 会话状态', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 10, 'bold')).pack(anchor='w')
@@ -821,6 +829,12 @@ class Desktop:
             register_autostart(self._set_status)
         else:
             unregister_autostart(self._set_status)
+
+    def _on_toggle_trust_bound_pc(self):
+        val = bool(self.trust_bound_pc_var.get())
+        self.state['trust_bound_pc'] = val
+        save(self.state)
+        self._set_status('已开启：已绑定桌面端可凭公钥直接免二次确认重连' if val else '已关闭：已绑定桌面端重连仍需手机 8 位动态码或在线审批')
 
     def elevate_restart(self):
         if self._on_elevate is not None:
@@ -1379,7 +1393,7 @@ class Desktop:
 
         wrap = tk.Frame(popup, bg=PALETTE['PAPER'], padx=22, pady=18)
         wrap.pack(fill='both', expand=True)
-        tk.Label(wrap, text='移动端扫码授权二维码' if role == 'phone' else '控制端一次性授权令牌',
+        tk.Label(wrap, text='移动端扫码授权二维码' if role == 'phone' else '桌面端首次配对授权令牌',
                  bg=PALETTE['PAPER'], fg=PALETTE['INK'], font=('Georgia', 14, 'bold')).pack(anchor='w', pady=(0, 10))
 
         card = tk.Frame(wrap, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=16, pady=14)
@@ -1433,7 +1447,7 @@ class Desktop:
                 self.root.clipboard_clear()
                 self.root.clipboard_append(ticket)
                 copy_btn.configure_style(text='✓ 已复制到剪贴板', bg=PALETTE['SAGE'], hover_bg=PALETTE['SAGE'], fg=PALETTE['GREEN'])
-            copy_btn = PillButton(card, '复制一次性授权令牌', copy_ticket, bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'],
+            copy_btn = PillButton(card, '复制首次配对授权令牌', copy_ticket, bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'],
                                   fg=PALETTE['INK'], border=PALETTE['LINE'], height=34, radius=9, font=('Microsoft YaHei UI', 9, 'bold'))
             copy_btn.pack(fill='x')
             if self.user.get().strip() and self.password.get() and not self.task:
@@ -1441,7 +1455,7 @@ class Desktop:
             elif not self.task:
                 PillButton(wrap, '一键启动服务', self.start_host, bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'],
                            fg=PALETTE['WHITE'], icon=self._icons['bolt_white'], height=38, radius=10).pack(fill='x', pady=(10, 0))
-            label = '请通过安全通道传递至控制端 PC 填入；授权认证完成后本窗口将自动关闭。'
+            label = '请复制给控制端 PC 完成首次绑定（绑定后即永久锁定该设备公钥，无需反复签发）。'
         tk.Label(wrap, text=label, bg=PALETTE['PAPER'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 9), wraplength=400, justify='left').pack(pady=(10, 0))
 
     def start_host(self):
@@ -1718,12 +1732,12 @@ class Desktop:
             try:
                 profile = auth.import_ticket(raw_ticket)
             except (KeyError, ValueError, TypeError):
-                msg = '被控端授权令牌格式无效，请从被控端重新复制完整的一次性“桌面端授权令牌”'
+                msg = '被控端授权令牌格式无效，请从被控端重新复制完整的“桌面端授权令牌”'
                 self.status.set(msg)
                 messagebox.showwarning('授权令牌无效', msg)
                 return
             if profile['role'] == 'phone':
-                msg = '当前填入的是移动端二维码凭据，请在被控端点击「签发桌面端授权令牌」再粘贴到此处'
+                msg = '当前填入的是移动端二维码凭据，请在被控端点击「桌面端授权令牌」再粘贴到此处'
                 self.status.set(msg)
                 messagebox.showwarning('凭据类型不匹配', msg)
                 return
@@ -1740,7 +1754,7 @@ class Desktop:
             profile = next(iter(self._get_remotes().values()))
             self._store_remote(profile)
         else:
-            msg = '尚未绑定远端被控主机，被控端一次性授权令牌不可留空：请先在被控端点击「签发桌面端授权令牌」并粘贴到步骤 1 第一栏'
+            msg = '尚未绑定远端被控主机：首次绑定请先在被控端点击「桌面端授权令牌」并粘贴到步骤 1 第一栏（绑定后即可点磁贴重连）'
             self.status.set(msg)
             messagebox.showwarning('缺少被控端授权令牌', msg)
             return
@@ -1816,7 +1830,7 @@ class Desktop:
             self._set_status(transport.REFUSED)
             self._ui(lambda: messagebox.showwarning(
                 'P2P 直连建立失败',
-                transport.REFUSED + '。\n\n请检查：\n1. 被控端是否保持“启动串流服务并监听连接”运行中\n2. 手机动态码是否为 8 位有效数字（或留空改用手机端确认）\n3. 手机与系统时间是否准确且 EasyTier 节点可达',
+                transport.REFUSED + '。\n\n请检查：\n1. 被控端是否保持“一键启动服务”运行中\n2. 首次绑定需填手机 8 位动态码；若被控端关闭了免确认重连也需手机动态码或在线确认\n3. 系统时间是否准确且 EasyTier 节点可达',
             ))
         finally:
             self.task = None
