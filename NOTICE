@@ -1,10 +1,10 @@
-LumiNoxe — Deployment Wrapper & Integration Scripts
+LumiNoxe — Dual-Mode Deployment Wrapper, Web Overlays & Companion Apps
 Copyright (C) 2026 LumiNoxe Contributors
 
-LumiNoxe is a lightweight packaging and integration wrapper built on top of
-Foundation Sunshine, Moonlight Web Stream (moonlight-web), and coturn. All
-core media capture, encoding, streaming, playback, and relay capabilities are
-provided by these upstream open-source projects.
+LumiNoxe is a lightweight packaging, NAT-traversal, and integration suite built
+on top of Foundation Sunshine, Moonlight Web Stream (moonlight-web), coturn,
+and EasyTier. All core media capture, encoding, streaming, playback, relay, and
+mesh discovery capabilities are provided by these upstream open-source projects.
 
 This wrapper is free software: you can redistribute it and/or modify it under
 the terms of the GNU General Public License as published by the Free Software
@@ -12,7 +12,7 @@ Foundation, either version 3 of the License, or (at your option) any later
 version. See LICENSE for the full text.
 
 ===============================================================================
-UPSTREAM SOFTWARE, ASSETS & ATTRIBUTION NOTICES
+UPSTREAM SOFTWARE, LIBRARIES, ASSETS & ATTRIBUTION NOTICES
 ===============================================================================
 
 1. Foundation Sunshine (core host engine, unmodified portable ZIP)
@@ -34,15 +34,29 @@ UPSTREAM SOFTWARE, ASSETS & ATTRIBUTION NOTICES
    - License  : GNU General Public License v3.0 or later (GPL-3.0-or-later)
    - Location : client/packages/moonlight-web-v3.0.2-windows.zip
                 (extracted to .runtime/moonlight-web/ on install)
-   - Wrapper usage: Configures config.json and injects stats_hud.js &
-     touch_controls.js into stream.html without altering upstream binaries.
+   - Wrapper usage: Writes config.json, injects the modular 9-plugin Web
+     Overlay bundle (direct_shim.js, plugin_core.js, qos_defaults.js,
+     sunshine_sync.js, stats_hud.js, cursor_hide.js, game_mode.js,
+     gyro_motion.js, touch_controls.js) into HTML pages, and applies minimal
+     runtime JS hooks without altering compiled upstream binaries.
 
 3. coturn (STUN/TURN relay installed inside server container via Debian apt)
    - Upstream : https://github.com/coturn/coturn
    - License  : BSD-3-Clause
    - Location : server/Dockerfile, server/entrypoint.py, server/docker-compose.yml
 
-4. Application Icon (client/assets/app.ico)
+4. EasyTier & Bundled Windows Drivers (Direct-mode signaling & mesh discovery)
+   - Upstream : https://github.com/EasyTier/EasyTier
+   - License  : Apache-2.0
+   - Location : .runtime/easytier/ (Windows runtime fetched/verified via SHA-256
+                by client/src/direct/bootstrap.py) and
+                android/app/src/main/jniLibs/arm64-v8a/libeasytier_ffi.so
+                with license text in android/app/src/directLicenses/EasyTier-LICENSE.txt
+   - Bundled sub-components in EasyTier Windows archive:
+     * Wintun (https://www.wintun.net/, GPL-2.0 signed TUN driver): wintun.dll
+     * Packet.dll (Npcap / WinPcap helper)
+
+5. Application Icon (client/assets/app.ico)
    - Source   : Copied directly from LizardByte/Sunshine
                 (assets/web/images/sunshine.ico,
                 https://github.com/LizardByte/Sunshine)
@@ -50,22 +64,38 @@ UPSTREAM SOFTWARE, ASSETS & ATTRIBUTION NOTICES
    - Note     : Replace client/assets/app.ico with separate artwork if
                 distributing publicly under an independent brand.
 
-5. Mainland China IPv4 CIDR Table (server/hub/cn_cidrs.bin)
+6. Mainland China IPv4 CIDR Table (server/hub/cn_cidrs.bin)
    - Source   : Compiled from APNIC public RIR delegation statistics
                 https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-latest
    - Location : server/hub/cn_cidrs.bin (used by server/hub/captcha.py)
 
-6. Mobile Touch Controls UX Reference
-   - The browser overlay script client/assets/web_overlay/touch_controls.js
-     draws UX inspiration from mobile touch layouts in:
+7. Python Client & Server Libraries (requirements.txt)
+   - aiohttp      (https://github.com/aio-libs/aiohttp, Apache-2.0)
+   - requests     (https://github.com/psf/requests, Apache-2.0)
+   - cryptography (https://github.com/pyca/cryptography, Apache-2.0 OR BSD-3-Clause)
+   - dnslib       (https://github.com/paulc/dnslib, BSD-2-Clause)
+   - segno        (https://github.com/heuer/segno, BSD-3-Clause)
+   - pystray      (https://github.com/moses-palmer/pystray, LGPL-3.0-or-later)
+   - Pillow       (https://github.com/python-pillow/Pillow, MIT-CMU / HPND)
+   - PyInstaller  (https://github.com/pyinstaller/pyinstaller, GPL-2.0-or-later with Bootloader Exception)
+
+8. Android Companion Dependencies & Tooling (android/)
+   - Chaquopy (https://github.com/chaquo/chaquopy, MIT) — embedded CPython 3.11
+   - ZXing Android Embedded (https://github.com/journeyapps/zxing-android-embedded, Apache-2.0)
+     and ZXing Core (https://github.com/zxing/zxing, Apache-2.0)
+   - AndroidX Core (https://developer.android.com/jetpack/androidx/releases/core, Apache-2.0)
+   - Kotlin & Android Gradle Plugin (https://github.com/JetBrains/kotlin, Apache-2.0)
+
+9. Mobile Touch Controls & Hardware/Protocol Ecosystem References
+   - Mobile touch overlay UX in client/assets/web_overlay/touch_controls.js
+     draws UX inspiration from:
      * moonlight-stream/moonlight-android (GPL-3.0)
      * ClassicOldSong/moonlight-android / Artemis (GPL-3.0)
      * qiin2333/moonlight-vplus (GPL-3.0)
-
-7. EasyTier (decentralized Direct-mode signaling & mesh discovery)
-   - Upstream : https://github.com/EasyTier/EasyTier
-   - License  : Apache-2.0
-   - Location : .runtime/easytier/ (Windows) & android/app/src/directLicenses/EasyTier-LICENSE.txt
+   - Desktop IMU telemetry bridge (client/src/gyro_bridge.py) implements shared
+     HID access for Sony DualShock 4, DualSense, and Nintendo Switch Pro /
+     Joy-Con controllers plus standard Cemuhook DSU (UDP 26760) protocol
+     compatibility (DS4Windows, BetterJoy, Handheld Companion, reWASD).
 
 For the complete upstream and dependency breakdown, see
 THIRD_PARTY_LICENSES.md (Chinese: THIRD_PARTY_LICENSES_cn.md).
