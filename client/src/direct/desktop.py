@@ -35,8 +35,13 @@ from ..service_manager import (ManagedMoonlightWeb, ManagedSunshine,
                                register_autostart, relaunch_as_admin,
                                unregister_autostart)
 from ..tunnel import EmbeddedTunnelClient
-from ..ui import (PALETTE as _BASE_PALETTE, ModeSwitchBar, PillBadge,
-                  PillButton, _SegmentedTabHost, _make_icons as _ui_make_icons,
+from ..ui import (BOTTOM_BAR_H, BOTTOM_BTN_H, BOTTOM_BTN_RADIUS,
+                  BOTTOM_QUIT_W, BOTTOM_SLOT1_W, BOTTOM_SLOT2_W,
+                  BOTTOM_SLOT3_W, BOTTOM_SLOT4_W, HEADER_CTRL_H,
+                  HEADER_HEIGHT, LOG_BTN_H, LOG_BTN_RADIUS, LOG_BTN_W,
+                  PALETTE as _BASE_PALETTE, STATUS_PILL_H,
+                  STATUS_PILL_MIN_W, ModeSwitchBar, PillBadge, PillButton,
+                  _SegmentedTabHost, _make_icons as _ui_make_icons,
                   bind_responsive_grid, build_admin_controls,
                   compute_responsive_geometry)
 from . import auth, bootstrap, gateway, overlay, qrgen, session, transport
@@ -360,8 +365,8 @@ class Desktop:
         self._logs = []
         self._log_box = None
 
-        # ---- Unified Header matching Hub (ui.py _build_header, 68px) ----
-        hdr = tk.Frame(self._host_parent, bg=PALETTE['PAPER'], height=68)
+        # ---- Unified Header matching Hub (ui.py _build_header, HEADER_HEIGHT) ----
+        hdr = tk.Frame(self._host_parent, bg=PALETTE['PAPER'], height=HEADER_HEIGHT)
         hdr.pack(fill='x', side='top', padx=12, pady=(6, 2))
         hdr.pack_propagate(False)
 
@@ -386,29 +391,32 @@ class Desktop:
         right.pack(side='right', pady=2)
         top_row = tk.Frame(right, bg=PALETTE['PAPER'])
         top_row.pack(anchor='e')
-        # Global hierarchy (rightmost): Admin privilege/elevate -> hairline -> ModeSwitchBar + upgrade/status
+        # Global hierarchy (rightmost): Admin privilege/elevate -> hairline -> ModeSwitchBar -> left status/upgrade
         build_admin_controls(top_row, self._icons, self.elevate_restart)
         tk.Frame(top_row, width=1, bg=PALETTE['LINE']).pack(side='right', fill='y', padx=7, pady=3)
-        self.header_badge = PillBadge(top_row, '● 服务未启动', PALETTE['OAT'], PALETTE['INK'], PALETTE['LINE'], height=26, font=('Microsoft YaHei UI', 8, 'bold'))
-        self.header_badge.pack(side='right', padx=(6, 0))
-        self.upgrade_btn = PillButton(
-            top_row, '一键升级', self.apply_pending_ota,
-            bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'], border=None,
-            icon=self._icons['bolt_white'], height=26, radius=9, font=('Microsoft YaHei UI', 8, 'bold'), width=92,
-        )
         self._mode_switch = ModeSwitchBar(
             top_row, current_mode='direct',
             on_select=lambda m: self.switch_to_hub_mode() if m == 'hub' else None,
         )
         self._mode_switch.pack(side='right')
+        self.header_badge = PillBadge(
+            top_row, '● 服务未启动', PALETTE['OAT'], PALETTE['INK'], PALETTE['LINE'],
+            height=HEADER_CTRL_H, min_width=92, font=('Microsoft YaHei UI', 8, 'bold'),
+        )
+        self.header_badge.pack(side='right', padx=(0, 6))
+        self.upgrade_btn = PillButton(
+            top_row, '一键升级', self.apply_pending_ota,
+            bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'], border=None,
+            icon=self._icons['bolt_white'], height=HEADER_CTRL_H, radius=9, font=('Microsoft YaHei UI', 8, 'bold'), width=92,
+        )
 
         pills = tk.Frame(right, bg=PALETTE['PAPER'])
         pills.pack(anchor='e', pady=(6, 0))
-        self.pc_badge = PillBadge(pills, '主机: 未启动', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=23, min_width=92, font=('Microsoft YaHei UI', 8, 'bold'))
+        self.pc_badge = PillBadge(pills, '主机: 未启动', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=STATUS_PILL_H, min_width=STATUS_PILL_MIN_W, font=('Microsoft YaHei UI', 8, 'bold'))
         self.pc_badge.pack(side='left', padx=(6, 0))
-        self.peer_badge = PillBadge(pills, '授权: 未绑定', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=23, min_width=92, font=('Microsoft YaHei UI', 8, 'bold'))
+        self.peer_badge = PillBadge(pills, '授权: 未绑定', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=STATUS_PILL_H, min_width=STATUS_PILL_MIN_W, font=('Microsoft YaHei UI', 8, 'bold'))
         self.peer_badge.pack(side='left', padx=(6, 0))
-        self.et_badge = PillBadge(pills, '信令: 待探测', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=23, min_width=92, font=('Microsoft YaHei UI', 8, 'bold'))
+        self.et_badge = PillBadge(pills, '信令: 待探测', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=STATUS_PILL_H, min_width=STATUS_PILL_MIN_W, font=('Microsoft YaHei UI', 8, 'bold'))
         self.et_badge.pack(side='left', padx=(6, 0))
 
         # ---- Unified 3-Tab Segmented Host matching Hub (_SegmentedTabHost) ----
@@ -428,9 +436,9 @@ class Desktop:
         tab_host_page = tk.Frame(self._nb._slot, bg=PALETTE['PAPER'])
         tab_remote_page = tk.Frame(self._nb._slot, bg=PALETTE['PAPER'])
         tab_log_page = tk.Frame(self._nb._slot, bg=PALETTE['PAPER'])
-        self._nb.add(tab_host_page, text='被控主机 · 配置与授权')
-        self._nb.add(tab_remote_page, text='控制端 · 设备与直连')
-        self._nb.add(tab_log_page, text='运行日志 & 遥测')
+        self._nb.add(tab_host_page, text='1. 被控主机配置')
+        self._nb.add(tab_remote_page, text='2. 控制端与直连')
+        self._nb.add(tab_log_page, text='3. 运行日志')
 
         def _make_scrollable_tab(page):
             wrap = tk.Frame(page, bg=PALETTE['PAPER'])
@@ -454,23 +462,40 @@ class Desktop:
             return body
 
         def _make_bottom_bar(page):
-            outer = tk.Frame(page, bg=PALETTE['LINE'], height=52)
+            outer = tk.Frame(page, bg=PALETTE['LINE'], height=BOTTOM_BAR_H)
             outer.pack(fill='x', side='bottom')
             outer.pack_propagate(False)
-            bar = tk.Frame(outer, bg=PALETTE['OAT'], height=51)
+            bar = tk.Frame(outer, bg=PALETTE['OAT'], height=BOTTOM_BAR_H - 1)
             bar.pack(fill='both', expand=True, pady=(1, 0))
             bar.pack_propagate(False)
             return bar
 
         def add_field(parent, label, var, hidden=False):
             tk.Label(parent, text=label, bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 9, 'bold')).pack(anchor='w')
+            box = tk.Frame(parent, bg=PALETTE['CARD'])
+            box.pack(fill='x', pady=(2, 6))
             ent = tk.Entry(
-                parent, textvariable=var, show='*' if hidden else '',
+                box, textvariable=var, show='●' if hidden else '',
                 bg=PALETTE['PAPER'], fg=PALETTE['INK'], relief='flat',
                 highlightbackground=PALETTE['LINE'], highlightcolor=PALETTE['CLAY'], highlightthickness=1,
                 font=('Microsoft YaHei UI', 9),
             )
-            ent.pack(fill='x', ipady=3, pady=(2, 6))
+            ent.pack(side='left', fill='x', expand=True, ipady=3)
+            if hidden:
+                sh = tk.BooleanVar(value=False)
+                PillButton(
+                    box,
+                    '显',
+                    lambda e=ent, f=sh: (f.set(not f.get()), e.configure(show='' if f.get() else '●')),
+                    bg=PALETTE['OAT'],
+                    hover_bg=PALETTE['OAT_HOVER'],
+                    fg=PALETTE['INK'],
+                    border=PALETTE['LINE'],
+                    height=24,
+                    radius=7,
+                    width=40,
+                    font=('Microsoft YaHei UI', 8, 'bold'),
+                ).pack(side='left', padx=(4, 0))
             return ent
 
         def step_title(parent, step_num, title, desc):
@@ -482,53 +507,62 @@ class Desktop:
         # Fixed bottom bars matching Hub (ui.py _build_main_tab)
         host_bar = _make_bottom_bar(tab_host_page)
         self.start_btn = PillButton(
-            host_bar, '启动串流服务并监听连接', self.start_host,
+            host_bar, '一键启动服务', self.start_host,
             bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'], border=None,
-            icon=self._icons['bolt_white'], height=34, radius=10, font=('Microsoft YaHei UI', 9, 'bold'),
+            icon=self._icons['bolt_white'], height=BOTTOM_BTN_H, radius=BOTTOM_BTN_RADIUS, width=BOTTOM_SLOT1_W,
+            font=('Microsoft YaHei UI', 9, 'bold'),
         )
         self.start_btn.pack(side='left', padx=(12, 5), pady=8)
         PillButton(
-            host_bar, '停止服务并断开', self.stop,
+            host_bar, '停止并断开', self.stop,
             bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['stop_red'], height=32, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='left', padx=3, pady=9)
+            icon=self._icons['stop_red'], height=BOTTOM_BTN_H, radius=BOTTOM_BTN_RADIUS, width=BOTTOM_SLOT2_W,
+            font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=3, pady=8)
         PillButton(
             host_bar, '节点探测', self.rescan_peers,
             bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['refresh_ink'], height=32, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='left', padx=3, pady=9)
+            icon=self._icons['refresh_ink'], height=BOTTOM_BTN_H, radius=BOTTOM_BTN_RADIUS, width=BOTTOM_SLOT3_W,
+            font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=3, pady=8)
         PillButton(
-            host_bar, '拉取/校验 EasyTier', self.prepare_easytier_manual,
+            host_bar, 'EasyTier 校验', self.prepare_easytier_manual,
             bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons.get('diag_ink', self._icons['nodes_ink']), height=32, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='left', padx=3, pady=9)
+            icon=self._icons.get('diag_ink', self._icons['nodes_ink']), height=BOTTOM_BTN_H, radius=BOTTOM_BTN_RADIUS, width=BOTTOM_SLOT4_W,
+            font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=3, pady=8)
         PillButton(
-            host_bar, '退出程序', self.quit_app,
+            host_bar, '彻底退出', self.quit_app,
             bg=PALETTE['RED_BG'], hover_bg=PALETTE['RED_HOVER'], fg=PALETTE['RED'], border=PALETTE['RED_BORDER'],
-            icon=self._icons.get('exit_red', self._icons['stop_red']), height=32, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='right', padx=(4, 12), pady=9)
+            icon=self._icons.get('exit_red', self._icons['stop_red']), height=BOTTOM_BTN_H, radius=BOTTOM_BTN_RADIUS, width=BOTTOM_QUIT_W,
+            font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='right', padx=(4, 12), pady=8)
 
         remote_bar = _make_bottom_bar(tab_remote_page)
         PillButton(
-            remote_bar, '建立 P2P 直连并启动串流', self.start_remote,
+            remote_bar, '一键启动串流', self.start_remote,
             bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'], border=None,
-            icon=self._icons['bolt_white'], height=34, radius=10, font=('Microsoft YaHei UI', 9, 'bold'),
+            icon=self._icons['bolt_white'], height=BOTTOM_BTN_H, radius=BOTTOM_BTN_RADIUS, width=BOTTOM_SLOT1_W,
+            font=('Microsoft YaHei UI', 9, 'bold'),
         ).pack(side='left', padx=(12, 5), pady=8)
         PillButton(
-            remote_bar, '中断握手并断开', self.stop,
+            remote_bar, '停止并断开', self.stop,
             bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['stop_red'], height=32, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='left', padx=3, pady=9)
+            icon=self._icons['stop_red'], height=BOTTOM_BTN_H, radius=BOTTOM_BTN_RADIUS, width=BOTTOM_SLOT2_W,
+            font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=3, pady=8)
         PillButton(
-            remote_bar, '刷新可连主机', self.scan_remote_hosts,
+            remote_bar, '刷新主机', self.scan_remote_hosts,
             bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['refresh_ink'], height=32, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='left', padx=3, pady=9)
+            icon=self._icons['refresh_ink'], height=BOTTOM_BTN_H, radius=BOTTOM_BTN_RADIUS, width=BOTTOM_SLOT3_W,
+            font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=3, pady=8)
         PillButton(
-            remote_bar, '退出程序', self.quit_app,
+            remote_bar, '彻底退出', self.quit_app,
             bg=PALETTE['RED_BG'], hover_bg=PALETTE['RED_HOVER'], fg=PALETTE['RED'], border=PALETTE['RED_BORDER'],
-            icon=self._icons.get('exit_red', self._icons['stop_red']), height=32, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='right', padx=(4, 12), pady=9)
+            icon=self._icons.get('exit_red', self._icons['stop_red']), height=BOTTOM_BTN_H, radius=BOTTOM_BTN_RADIUS, width=BOTTOM_QUIT_W,
+            font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='right', padx=(4, 12), pady=8)
 
         # Scrollable bodies keeping mode_host (5 cards) & mode_remote (3 cards) in a horizontal 2-col responsive grid
         self.mode_slot = self._nb._slot
@@ -551,7 +585,7 @@ class Desktop:
         PillButton(
             id_row, '重命名', self.rename_host_dialog,
             bg=PALETTE['PAPER'], hover_bg=PALETTE['OAT'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            height=22, radius=99, font=('Microsoft YaHei UI', 8, 'bold'), width=58,
+            height=26, radius=8, font=('Microsoft YaHei UI', 8, 'bold'), width=68,
         ).pack(side='left')
 
         mid_n = tk.Frame(self.topo_card, bg=PALETTE['CARD'])
@@ -591,18 +625,20 @@ class Desktop:
                  font=('Microsoft YaHei UI', 8), wraplength=380, justify='left').pack(anchor='w', pady=(4, 8))
         et_btns = tk.Frame(et_host_card, bg=PALETTE['CARD'])
         et_btns.pack(fill='x')
+        et_btns.columnconfigure(0, weight=1, uniform='et_pair')
+        et_btns.columnconfigure(1, weight=1, uniform='et_pair')
         self.et_edit_btn = PillButton(
-            et_btns, f'节点列表 ({len(self._configured_peers())})', self.edit_peers,
+            et_btns, f'信令节点列表 ({len(self._configured_peers())})', self.edit_peers,
             bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['nodes_ink'], height=32, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
+            icon=self._icons['nodes_ink'], height=32, radius=9, width=1, font=('Microsoft YaHei UI', 8, 'bold'),
         )
-        self.et_edit_btn.pack(side='left', fill='x', expand=True, padx=(0, 6))
+        self.et_edit_btn.grid(row=0, column=0, sticky='ew', padx=(0, 6))
         self.et_scan_btn = PillButton(
-            et_btns, '执行探测', self.rescan_peers,
+            et_btns, '节点探测', self.rescan_peers,
             bg=PALETTE['PAPER'], hover_bg=PALETTE['OAT'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['refresh_ink'], height=32, radius=9, font=('Microsoft YaHei UI', 8, 'bold'), width=116,
+            icon=self._icons['refresh_ink'], height=32, radius=9, width=1, font=('Microsoft YaHei UI', 8, 'bold'),
         )
-        self.et_scan_btn.pack(side='right')
+        self.et_scan_btn.grid(row=0, column=1, sticky='ew')
 
         pair_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=12, pady=10)
         step_title(pair_card, 3, '控制端身份授权与配对', '未绑定前按有效期过期；任意设备首次绑定即永久锁定')
@@ -621,16 +657,18 @@ class Desktop:
         ttl_menu.pack(side='right', fill='x', expand=True, padx=(8, 0))
         pair_row = tk.Frame(pair_card, bg=PALETTE['CARD'])
         pair_row.pack(fill='x')
+        pair_row.columnconfigure(0, weight=1, uniform='auth_pair')
+        pair_row.columnconfigure(1, weight=1, uniform='auth_pair')
         PillButton(
             pair_row, '移动端配对二维码', lambda: self.issue('phone'),
             bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['qr_ink'], height=34, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='left', fill='x', expand=True, padx=(0, 6))
+            icon=self._icons['qr_ink'], height=32, radius=9, width=1, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).grid(row=0, column=0, sticky='ew', padx=(0, 6))
         PillButton(
             pair_row, '桌面端授权令牌', lambda: self.issue('pc'),
             bg=PALETTE['PAPER'], hover_bg=PALETTE['OAT'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['pc_ink'], height=34, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='left', fill='x', expand=True)
+            icon=self._icons['pc_ink'], height=32, radius=9, width=1, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).grid(row=0, column=1, sticky='ew')
 
         ctrl_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=12, pady=10)
         tk.Label(ctrl_card, text='步骤 4 · 运行状态与开机重连', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 10, 'bold')).pack(anchor='w')
@@ -648,12 +686,12 @@ class Desktop:
         PillButton(
             rh_hdr, '刷新', self.scan_remote_hosts,
             bg=PALETTE['PAPER'], hover_bg=PALETTE['OAT'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['refresh_ink'], height=26, radius=99, font=('Microsoft YaHei UI', 8, 'bold'), width=70,
+            icon=self._icons['refresh_ink'], height=26, radius=8, font=('Microsoft YaHei UI', 8, 'bold'), width=68,
         ).pack(side='right')
         self.remote_more_btn = PillButton(
             rh_hdr, '⋮', self._open_remote_overflow_menu,
             bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            height=26, radius=99, font=('Microsoft YaHei UI', 9, 'bold'), width=56,
+            height=26, radius=8, font=('Microsoft YaHei UI', 9, 'bold'), width=56,
         )
         self.remote_hosts_list = tk.Frame(self.remote_hosts_card, bg=PALETTE['CARD'])
         self.remote_hosts_list.pack(fill='x')
@@ -674,26 +712,22 @@ class Desktop:
 
         # ==================== LOG & TELEMETRY TAB (Tab 2 matching Hub Log Console) ====================
         log_top = tk.Frame(tab_log_page, bg=PALETTE['PAPER'])
-        log_top.pack(fill='x', padx=14, pady=(2, 6))
-        PillButton(
-            log_top, '复制日志', self._copy_logs,
-            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons.get('copy_ink', self._icons['refresh_ink']), height=30, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='left', padx=(0, 6))
+        log_top.pack(fill='x', padx=14, pady=(6, 6))
+        tk.Label(log_top, text='实时运行日志与连接遥测', bg=PALETTE['PAPER'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 9, 'bold')).pack(side='left')
         PillButton(
             log_top, '清空日志', self._clear_logs,
-            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons.get('trash_ink', self._icons['stop_red']), height=30, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='left', padx=(0, 6))
-        PillButton(
-            log_top, '拉取/校验 EasyTier', self.prepare_easytier_manual,
-            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['nodes_ink'], height=30, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
-        ).pack(side='left')
-        PillButton(
-            log_top, '退出程序', self.quit_app,
             bg=PALETTE['RED_BG'], hover_bg=PALETTE['RED_HOVER'], fg=PALETTE['RED'], border=PALETTE['RED_BORDER'],
-            icon=self._icons.get('exit_red', self._icons['stop_red']), height=30, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
+            icon=self._icons.get('trash_ink', self._icons['stop_red']), height=LOG_BTN_H, radius=LOG_BTN_RADIUS, width=LOG_BTN_W, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='right', padx=(6, 0))
+        PillButton(
+            log_top, '复制日志', self._copy_logs,
+            bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons.get('copy_ink', self._icons['refresh_ink']), height=LOG_BTN_H, radius=LOG_BTN_RADIUS, width=LOG_BTN_W, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='right', padx=(6, 0))
+        PillButton(
+            log_top, '组件校验', self.prepare_easytier_manual,
+            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons['nodes_ink'], height=LOG_BTN_H, radius=LOG_BTN_RADIUS, width=LOG_BTN_W, font=('Microsoft YaHei UI', 8, 'bold'),
         ).pack(side='right')
 
         self.status_card = tk.Frame(tab_log_page, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=10)
@@ -1196,12 +1230,12 @@ class Desktop:
 
         if self.task is not None:
             self.start_btn.configure_style(
-                text='主机服务监听中',
+                text='服务监听运行中',
                 bg=PALETTE['GREEN'], hover_bg=PALETTE['GREEN_HOVER'], fg=PALETTE['WHITE'],
             )
         else:
             self.start_btn.configure_style(
-                text='启动串流服务并监听连接',
+                text='一键启动服务',
                 bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'],
             )
 
@@ -1347,7 +1381,7 @@ class Desktop:
             if self.user.get().strip() and self.password.get() and not self.task:
                 self.root.after(50, self.start_host)
             elif not self.task:
-                PillButton(wrap, '启动串流服务并监听连接', self.start_host, bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'],
+                PillButton(wrap, '一键启动服务', self.start_host, bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'],
                            fg=PALETTE['WHITE'], icon=self._icons['bolt_white'], height=38, radius=10).pack(fill='x', pady=(10, 0))
             tk.Label(card, textvariable=self.status, bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8), wraplength=380, justify='left').pack(pady=(6, 0))
         else:
@@ -1368,7 +1402,7 @@ class Desktop:
             if self.user.get().strip() and self.password.get() and not self.task:
                 self.root.after(50, self.start_host)
             elif not self.task:
-                PillButton(wrap, '启动串流服务并监听连接', self.start_host, bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'],
+                PillButton(wrap, '一键启动服务', self.start_host, bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'],
                            fg=PALETTE['WHITE'], icon=self._icons['bolt_white'], height=38, radius=10).pack(fill='x', pady=(10, 0))
             label = '请通过安全通道传递至控制端 PC 填入；授权认证完成后本窗口将自动关闭。'
         tk.Label(wrap, text=label, bg=PALETTE['PAPER'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 9), wraplength=400, justify='left').pack(pady=(10, 0))
@@ -1403,7 +1437,7 @@ class Desktop:
             self.upgrade_btn.configure_style(text=f'升级 r{incoming_rev}', bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'])
             self.upgrade_btn.set_enabled(True)
             if not self.upgrade_btn.winfo_manager():
-                self.upgrade_btn.pack(side='right', padx=(0, 8))
+                self.upgrade_btn.pack(side='right', padx=(0, 6))
             self.status.set(f'检测到对端更新 r{incoming_rev} · 点击顶部「升级 r{incoming_rev}」自动升级并重连')
         self._ui(show_btn)
 

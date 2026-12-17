@@ -628,13 +628,39 @@ class PillButton(tk.Canvas):
             self.create_text(w / 2, h / 2, text=self._text, fill=fg, font=self._font, anchor="center")
 
 
+# Shared Dual-Mode UI dimensions (single source of truth for Hub & Direct)
+HEADER_HEIGHT = 68
+HEADER_CTRL_H = 26
+STATUS_PILL_H = 23
+STATUS_PILL_MIN_W = 104
+MODE_BTN_W = 92
+MODE_BTN_H = 22
+ADMIN_BADGE_W = 96
+USER_BADGE_W = 88
+ADMIN_ELEVATE_W = 124
+SEG_TAB_H = 33
+SEG_TAB_RADIUS = 9
+BOTTOM_BAR_H = 52
+BOTTOM_BTN_H = 34
+BOTTOM_BTN_RADIUS = 9
+BOTTOM_SLOT1_W = 148
+BOTTOM_SLOT2_W = 122
+BOTTOM_SLOT3_W = 100
+BOTTOM_SLOT4_W = 114
+BOTTOM_QUIT_W = 98
+LOG_BTN_H = 28
+LOG_BTN_W = 88
+LOG_BTN_RADIUS = 8
+
+
 class _SegmentedTabHost(tk.Frame):
     """Warm segmented capsule tab bar providing ttk.Notebook-compatible .select()/.index()."""
 
     def __init__(self, parent: tk.Widget, on_change=None) -> None:
         super().__init__(parent, bg=PALETTE["PAPER"])
-        self._bar = tk.Frame(self, bg=PALETTE["OAT"], highlightbackground=PALETTE["LINE"], highlightthickness=1, padx=4, pady=4)
+        self._bar = tk.Frame(self, bg=PALETTE["OAT"], highlightbackground=PALETTE["LINE"], highlightthickness=1, padx=2, pady=4)
         self._bar.pack(fill="x", padx=14, pady=(0, 8))
+        self._bar.rowconfigure(0, weight=1)
         self._slot = tk.Frame(self, bg=PALETTE["PAPER"])
         self._slot.pack(fill="both", expand=True)
         self._tabs: list[tk.Widget] = []
@@ -645,6 +671,7 @@ class _SegmentedTabHost(tk.Frame):
     def add(self, child: tk.Widget, *, text: str) -> None:
         idx = len(self._tabs)
         self._tabs.append(child)
+        self._bar.columnconfigure(idx, weight=1, uniform="seg_tab")
         btn = PillButton(
             self._bar,
             text,
@@ -653,11 +680,12 @@ class _SegmentedTabHost(tk.Frame):
             hover_bg=PALETTE["CARD"] if idx == 0 else PALETTE["OAT_HOVER"],
             fg=PALETTE["INK"] if idx == 0 else PALETTE["MUTED"],
             border=PALETTE["LINE"] if idx == 0 else None,
-            height=33,
-            radius=9,
+            height=SEG_TAB_H,
+            radius=SEG_TAB_RADIUS,
+            width=1,
             font=("Microsoft YaHei UI", 9, "bold"),
         )
-        btn.pack(side="left", fill="x", expand=True, padx=(0 if idx == 0 else 4, 0))
+        btn.grid(row=0, column=idx, sticky="nsew", padx=2)
         self._btns.append(btn)
         if idx == 0:
             child.pack(fill="both", expand=True)
@@ -710,9 +738,10 @@ class ModeSwitchBar(tk.Frame):
                 hover_bg=PALETTE["CARD"] if active else PALETTE["OAT_HOVER"],
                 fg=PALETTE["INK"] if active else PALETTE["MUTED"],
                 border=PALETTE["LINE"] if active else None,
-                height=22,
+                height=MODE_BTN_H,
                 radius=7,
-                pad_x=9,
+                pad_x=6,
+                width=MODE_BTN_W,
                 font=("Microsoft YaHei UI", 8, "bold"),
             )
             btn.pack(side="left", padx=(0 if idx == 0 else 2, 0))
@@ -734,8 +763,8 @@ def build_admin_controls(
     icons: dict[str, ImageTk.PhotoImage],
     on_elevate,
     *,
-    admin_text: str = "已获管理员权限",
-    user_text: str = "普通权限",
+    admin_text: str = "● 管理员权限",
+    user_text: str = "● 普通权限",
     elevate_text: str = "管理员模式重启",
 ) -> None:
     """Render top-hierarchy admin status / UAC elevate restart button on the far right."""
@@ -745,7 +774,8 @@ def build_admin_controls(
             admin_text,
             PALETTE["SAGE"],
             PALETTE["GREEN"],
-            height=26,
+            height=HEADER_CTRL_H,
+            min_width=ADMIN_BADGE_W,
             font=("Microsoft YaHei UI", 8, "bold"),
         ).pack(side="right")
     else:
@@ -758,9 +788,10 @@ def build_admin_controls(
             fg=PALETTE["WHITE"],
             border=None,
             icon=icons.get("shield_white"),
-            height=26,
+            height=HEADER_CTRL_H,
             radius=9,
-            pad_x=10,
+            pad_x=8,
+            width=ADMIN_ELEVATE_W,
             font=("Microsoft YaHei UI", 8, "bold"),
         ).pack(side="right")
         PillBadge(
@@ -768,7 +799,8 @@ def build_admin_controls(
             user_text,
             PALETTE["PEACH"],
             PALETTE["RUST"],
-            height=26,
+            height=HEADER_CTRL_H,
+            min_width=USER_BADGE_W,
             font=("Microsoft YaHei UI", 8, "bold"),
         ).pack(side="right", padx=(0, 6))
 
@@ -1178,7 +1210,7 @@ class LumiNoxeClientApp(tk.Tk):
 
     # -------------------- Header (Warm Paper + Sunshine Sun + Pill Badges) --------------------
     def _build_header(self) -> None:
-        hdr = tk.Frame(self._hub_container, bg=PALETTE["PAPER"], height=68)
+        hdr = tk.Frame(self._hub_container, bg=PALETTE["PAPER"], height=HEADER_HEIGHT)
         hdr.pack(fill="x", side="top", padx=12, pady=(6, 2))
         hdr.pack_propagate(False)
         self._hdr = hdr
@@ -1219,6 +1251,13 @@ class LumiNoxeClientApp(tk.Tk):
         )
         tk.Frame(top_row, width=1, bg=PALETTE["LINE"]).pack(side="right", fill="y", padx=7, pady=3)
 
+        self._mode_switch = ModeSwitchBar(
+            top_row,
+            current_mode="hub",
+            on_select=lambda m: self._switch_to_direct_mode() if m == "direct" else None,
+        )
+        self._mode_switch.pack(side="right")
+
         short_lang, _ = LANG_META.get(self._lang, ("EN", "English"))
         self._lang_btn = PillButton(
             top_row,
@@ -1228,19 +1267,12 @@ class LumiNoxeClientApp(tk.Tk):
             hover_bg=PALETTE["OAT_HOVER"],
             fg=PALETTE["INK"],
             border=PALETTE["LINE"],
-            height=26,
+            height=HEADER_CTRL_H,
             radius=9,
             width=46,
             font=("Microsoft YaHei UI", 8, "bold"),
         )
-        self._lang_btn.pack(side="right", padx=(6, 0))
-
-        self._mode_switch = ModeSwitchBar(
-            top_row,
-            current_mode="hub",
-            on_select=lambda m: self._switch_to_direct_mode() if m == "direct" else None,
-        )
-        self._mode_switch.pack(side="right")
+        self._lang_btn.pack(side="right", padx=(0, 6))
 
         self._busy_lbl = tk.Label(top_row, text="", bg=PALETTE["PAPER"], fg=PALETTE["RUST"], font=("Microsoft YaHei UI", 8, "bold"))
         self._busy_lbl.pack(side="right", padx=(0, 8))
@@ -1252,7 +1284,15 @@ class LumiNoxeClientApp(tk.Tk):
         self._p_tun = self._pill(pills, f"{self._t('pill_tun')}: {self._t('st_not_started')}")
 
     def _pill(self, parent: tk.Widget, text: str) -> PillBadge:
-        b = PillBadge(parent, text, PALETTE["OAT"], PALETTE["MUTED"], PALETTE["LINE"], height=23, min_width=86)
+        b = PillBadge(
+            parent,
+            text,
+            PALETTE["OAT"],
+            PALETTE["MUTED"],
+            PALETTE["LINE"],
+            height=STATUS_PILL_H,
+            min_width=STATUS_PILL_MIN_W,
+        )
         b.pack(side="left", padx=(6, 0))
         return b
 
@@ -1274,10 +1314,10 @@ class LumiNoxeClientApp(tk.Tk):
 
     # -------------------- Tab 1: Minimal Setup (Responsive Horizontal 2-Col Grid) --------------------
     def _build_main_tab(self) -> None:
-        bar_outer = tk.Frame(self._t_main, bg=PALETTE["LINE"], height=52)
+        bar_outer = tk.Frame(self._t_main, bg=PALETTE["LINE"], height=BOTTOM_BAR_H)
         bar_outer.pack(fill="x", side="bottom")
         bar_outer.pack_propagate(False)
-        bar = tk.Frame(bar_outer, bg=PALETTE["OAT"], height=51)
+        bar = tk.Frame(bar_outer, bg=PALETTE["OAT"], height=BOTTOM_BAR_H - 1)
         bar.pack(fill="both", expand=True, pady=(1, 0))
         bar.pack_propagate(False)
 
@@ -1290,8 +1330,9 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["WHITE"],
             border=None,
             icon=self._icons["bolt_white"],
-            height=34,
-            radius=10,
+            height=BOTTOM_BTN_H,
+            radius=BOTTOM_BTN_RADIUS,
+            width=BOTTOM_SLOT1_W,
             font=("Microsoft YaHei UI", 9, "bold"),
         )
         self._btn_go.pack(side="left", padx=(12, 5), pady=8)
@@ -1305,11 +1346,12 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["INK"],
             border=PALETTE["LINE"],
             icon=self._icons["refresh_ink"],
-            height=32,
-            radius=9,
+            height=BOTTOM_BTN_H,
+            radius=BOTTOM_BTN_RADIUS,
+            width=BOTTOM_SLOT2_W,
             font=("Microsoft YaHei UI", 8, "bold"),
         )
-        self._btn_upd.pack(side="left", padx=3, pady=9)
+        self._btn_upd.pack(side="left", padx=3, pady=8)
 
         PillButton(
             bar,
@@ -1320,24 +1362,26 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["INK"],
             border=PALETTE["LINE"],
             icon=self._icons["check_ink"],
-            height=32,
-            radius=9,
+            height=BOTTOM_BTN_H,
+            radius=BOTTOM_BTN_RADIUS,
+            width=BOTTOM_SLOT3_W,
             font=("Microsoft YaHei UI", 8, "bold"),
-        ).pack(side="left", padx=3, pady=9)
+        ).pack(side="left", padx=3, pady=8)
 
         PillButton(
             bar,
-            "网络穿透诊断",
+            self._t("btn_diag"),
             self._open_net_diag_dialog,
             bg=PALETTE["CARD"],
             hover_bg=PALETTE["CARD_HOVER"],
             fg=PALETTE["INK"],
             border=PALETTE["LINE"],
             icon=self._icons["diag_ink"],
-            height=32,
-            radius=9,
+            height=BOTTOM_BTN_H,
+            radius=BOTTOM_BTN_RADIUS,
+            width=BOTTOM_SLOT4_W,
             font=("Microsoft YaHei UI", 8, "bold"),
-        ).pack(side="left", padx=3, pady=9)
+        ).pack(side="left", padx=3, pady=8)
 
         PillButton(
             bar,
@@ -1348,18 +1392,11 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["RED"],
             border=PALETTE["RED_BORDER"],
             icon=self._icons["exit_red"],
-            height=32,
-            radius=9,
+            height=BOTTOM_BTN_H,
+            radius=BOTTOM_BTN_RADIUS,
+            width=BOTTOM_QUIT_W,
             font=("Microsoft YaHei UI", 8, "bold"),
-        ).pack(side="right", padx=(4, 12), pady=9)
-
-        tk.Label(
-            bar,
-            text=self._t("lbl_cfg_file", name=config_file_path().name),
-            bg=PALETTE["OAT"],
-            fg=PALETTE["MUTED"],
-            font=("Microsoft YaHei UI", 8),
-        ).pack(side="right", padx=6)
+        ).pack(side="right", padx=(4, 12), pady=8)
 
         canvas = tk.Canvas(self._t_main, bg=PALETTE["PAPER"], highlightthickness=0)
         self._main_canvas = canvas
@@ -1496,7 +1533,7 @@ class LumiNoxeClientApp(tk.Tk):
             font=("Microsoft YaHei UI", 8, "bold"),
         ).pack(fill="x")
 
-        bind_responsive_grid(grid_area, [], [(c1, c2), (c3, self._banner_frame)], break_w=680)
+        bind_responsive_grid(grid_area, [], [(c1, c2), (c3, self._banner_frame)], break_w=640)
 
         adv_hdr = tk.Frame(body, bg=PALETTE["PAPER"])
         adv_hdr.pack(fill="x", padx=12, pady=(2, 4))
@@ -1857,17 +1894,17 @@ class LumiNoxeClientApp(tk.Tk):
         PillButton(
             top, self._t("btn_clear"), self._clear_log,
             bg=PALETTE["RED_BG"], hover_bg=PALETTE["RED_HOVER"], fg=PALETTE["RED"], border=PALETTE["RED_BORDER"],
-            icon=self._icons["trash_ink"], height=28, radius=8, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+            icon=self._icons["trash_ink"], height=LOG_BTN_H, radius=LOG_BTN_RADIUS, width=LOG_BTN_W, font=("Microsoft YaHei UI", 8, "bold"),
         ).pack(side="right", padx=(6, 0))
         PillButton(
             top, self._t("btn_copy"), self._copy_log,
             bg=PALETTE["OAT"], hover_bg=PALETTE["OAT_HOVER"], fg=PALETTE["INK"], border=PALETTE["LINE"],
-            icon=self._icons["copy_ink"], height=28, radius=8, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+            icon=self._icons["copy_ink"], height=LOG_BTN_H, radius=LOG_BTN_RADIUS, width=LOG_BTN_W, font=("Microsoft YaHei UI", 8, "bold"),
         ).pack(side="right", padx=(6, 0))
         PillButton(
             top, self._t("btn_refresh"), self._switch_log,
             bg=PALETTE["CARD"], hover_bg=PALETTE["CARD_HOVER"], fg=PALETTE["INK"], border=PALETTE["LINE"],
-            icon=self._icons["refresh_ink"], height=28, radius=8, pad_x=10, font=("Microsoft YaHei UI", 8, "bold"),
+            icon=self._icons["refresh_ink"], height=LOG_BTN_H, radius=LOG_BTN_RADIUS, width=LOG_BTN_W, font=("Microsoft YaHei UI", 8, "bold"),
         ).pack(side="right")
 
         console_wrap = tk.Frame(self._t_log, bg=PALETTE["CONSOLE_BG"], highlightbackground=PALETTE["LINE"], highlightthickness=1)
