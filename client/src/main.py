@@ -235,7 +235,26 @@ def run_self_test(out_file: str | None = None) -> int:
             raise RuntimeError("Re-issuing ticket with 1/2 bound should preserve remaining phone")
         if _d_auth.unbind_phone(host_sim, None) != (True, 0) or _d_auth.get_phones(host_sim):
             raise RuntimeError("Full phone revoke check failed")
-        emit(f"Direct: DPAPI, Ed25519, max-{_d_auth.MAX_BOUND_PHONES}-phones unbind, signed overlay r{bundled.revision} OK")
+        import tempfile as _tf
+        from .installer import _prune_foreign_localhost_hosts
+        with _tf.TemporaryDirectory() as _td:
+            _df = Path(_td) / "data.json"
+            _df.write_text(
+                _json.dumps({
+                    "hosts": {
+                        "h_direct": {"address": "127.0.0.1", "http_port": 48189, "paired": True},
+                        "h_hub": {"address": "127.0.0.1", "http_port": 47989, "paired": True},
+                        "h_lan": {"address": "192.168.1.50", "http_port": 47989, "paired": True},
+                    }
+                }),
+                encoding="utf-8",
+            )
+            if not _prune_foreign_localhost_hosts(_df, 48189, lambda _m: None):
+                raise RuntimeError("Expected foreign localhost pruning to succeed")
+            _pruned = set((_json.loads(_df.read_text(encoding="utf-8")).get("hosts") or {}).keys())
+            if _pruned != {"h_direct", "h_lan"}:
+                raise RuntimeError(f"Unexpected hosts after prune: {_pruned}")
+        emit(f"Direct: DPAPI, Ed25519, max-{_d_auth.MAX_BOUND_PHONES}-phones unbind, mode host isolation, signed overlay r{bundled.revision} OK")
     except Exception as exc:
         emit(f"Direct self-test failed: {exc}")
         if out_file:

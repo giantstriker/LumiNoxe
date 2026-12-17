@@ -1805,7 +1805,7 @@ class Desktop:
         def apply():
             self.active_gateway = gw
             if gw is not None:
-                self.remote_stream_url_var.set(f'串流地址: http://{gw.origin}  (域名别名 http://{gw.alias_origin})')
+                self.remote_stream_url_var.set(f'串流地址: http://{gw.alias_origin}  (回环备用 http://{gw.origin})')
                 if hasattr(self, 'remote_open_btn'):
                     self.remote_open_btn.set_enabled(True)
                 if hasattr(self, 'remote_settings_btn'):
@@ -1813,7 +1813,7 @@ class Desktop:
                 if hasattr(self, 'remote_copy_btn'):
                     self.remote_copy_btn.set_enabled(True)
             else:
-                self.remote_stream_url_var.set('本地入口: 建立 P2P 直连后显示 IP:端口 与 .localhost 别名')
+                self.remote_stream_url_var.set('本地入口: 建立 P2P 直连后显示独立本地域名入口 (.localhost)')
                 if hasattr(self, 'remote_open_btn'):
                     self.remote_open_btn.set_enabled(False)
                 if hasattr(self, 'remote_settings_btn'):
@@ -1826,23 +1826,23 @@ class Desktop:
         gw = self.active_gateway
         if gw is None:
             return
-        open_chromium_client(gw.issue_open_url(), notify=self._set_status)
+        open_chromium_client(gw.issue_open_url(gw.alias_origin), notify=self._set_status)
 
     def _open_remote_settings_url(self):
         gw = self.active_gateway
         if gw is None:
             return
-        open_chromium_client(f'{gw.issue_open_url()}#settings', notify=self._set_status)
+        open_chromium_client(f'{gw.issue_open_url(gw.alias_origin)}#settings', notify=self._set_status)
 
     def _copy_remote_stream_url(self):
         gw = self.active_gateway
         if gw is None:
             return
-        url = gw.issue_open_url()
+        url = gw.issue_open_url(gw.alias_origin)
         with _suppress_tk():
             self.root.clipboard_clear()
             self.root.clipboard_append(url)
-        self.status.set(f'已复制本地串流地址 (http://{gw.origin})')
+        self.status.set(f'已复制独立直连串流地址 (http://{gw.alias_origin})')
 
     def start_remote(self):
         raw_ticket = self.ticket.get().strip().strip('"\'')
@@ -1923,7 +1923,7 @@ class Desktop:
                     on_ready, code, peer=tuple(reachable), overlay_root=resource_path('assets/web_overlay'),
                     on_rename=on_rem_renamed, link_cb=on_link,
                     ota_offer=ota_offer, ota_rev=ota_offer.revision, on_ota=self._on_ota_available,
-                    gateway_cb=self._set_active_gateway,
+                    gateway_cb=self._set_active_gateway, gateway_alias=True,
                 )
             finally:
                 self._set_active_gateway(None)

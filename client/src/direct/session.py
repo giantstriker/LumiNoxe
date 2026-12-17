@@ -309,7 +309,7 @@ class Host:
 async def join(profile, cache, tier, notify, ready, code='', approve=lambda _: False,
                peer=bootstrap.DEFAULT_PEERS, overlay_root=None, on_rename=None, link_cb=None,
                ota_offer=None, ota_rev=0, on_ota=None, validate_ota_files=True, remote_info_cb=None,
-               gateway_cb=None, device_name=''):
+               gateway_cb=None, device_name='', gateway_alias=False):
     notify('正在发现局域网主机')
     ip = await asyncio.to_thread(bootstrap.discover, profile['secret'])
     wan = not ip
@@ -391,7 +391,7 @@ async def join(profile, cache, tier, notify, ready, code='', approve=lambda _: F
         ports = await link.bind_media()
         files = await asyncio.wait_for(gateway.sync(link, cache, profile['host'], notify), 90)
         server = gateway.Gateway(link, files, ports)
-        url = await server.start()
+        url = await server.start(prefer_alias=gateway_alias)
         if gateway_cb:
             gateway_cb(server)
         notify('已建立 P2P 直连')

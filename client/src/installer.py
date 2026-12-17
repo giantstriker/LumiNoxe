@@ -466,11 +466,17 @@ def install_moonlight(
             )
         webrtc_cfg["ice_servers"] = ice
 
+    stream_port, _ = get_sunshine_ports(cfg)
+    ml_cfg = j.setdefault("moonlight", {})
+    ml_cfg["default_http_port"] = int(stream_port)
+    ml_cfg["pair_device_name"] = "LumiNoxe-Direct" if direct else "LumiNoxe-Hub"
+
     cfg_file.write_text(json.dumps(j, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # If data.json already exists with a user, enable native no-login mode (default_user_id)
-    # because outer authentication & multi-user isolation are already enforced by LumiNoxe Hub!
+    # Prune stale/cross-mode localhost entries (e.g. 47989 inside Direct, or 48189+ inside Hub)
+    # and enable native no-login mode (default_user_id).
     if data_file.exists():
+        _prune_foreign_localhost_hosts(data_file, stream_port, log)
         _patch_default_user_id(data_file, log)
 
     # Ensure LumiNoxe built-in WebRTC Stats HUD + Mobile Touch Controls are embedded into moonlight-web static files
@@ -707,6 +713,54 @@ def patch_moonlight_js_checked(js_txt: str, js_name: str = "", strict: bool = Fa
     return js_txt, missing
 
 
+def _prune_foreign_localhost_hosts(data_file: Path, stream_port: int, log: Callable[[str], None]) -> bool:
+    """Remove localhost hosts pointing to another mode's Sunshine port (keeps modes strictly isolated)."""
+    try:
+        d = json.loads(data_file.read_text(encoding="utf-8-sig"))
+        hosts = d.get("hosts")
+        if not isinstance(hosts, dict) or not hosts:
+            return False
+        target_port = int(stream_port)
+        loopbacks = {"127.0.0.1", "localhost", "::1", "[::1]"}
+        removed_ids: list[str] = []
+        matched_ids: list[tuple[str, bool]] = []
+        for hid, h in list(hosts.items()):
+            if not isinstance(h, dict):
+                continue
+            addr = str(h.get("address") or "").strip().lower()
+            if addr not in loopbacks:
+                continue
+            try:
+                hport = int(h.get("http_port") or 0)
+            except Exception:
+                hport = 0
+            if hport != target_port:
+                removed_ids.append(hid)
+            else:
+                matched_ids.append((hid, bool(h.get("paired") or h.get("pair_info"))))
+        # Also deduplicate multiple localhost entries on the same port (keep paired/first)
+        if len(matched_ids) > 1:
+            matched_ids.sort(key=lambda item: (0 if item[1] else 1))
+            for dup_id, _ in matched_ids[1:]:
+                removed_ids.append(dup_id)
+        if not removed_ids:
+            return False
+        for hid in removed_ids:
+            hosts.pop(hid, None)
+        users = d.get("users")
+        if isinstance(users, dict):
+            removed_set = set(removed_ids)
+            for u in users.values():
+                if isinstance(u, dict) and isinstance(u.get("hosts"), list):
+                    u["hosts"] = [x for x in u["hosts"] if str(x) not in removed_set]
+        data_file.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+        log(f"已清理 {len(removed_ids)} 条非本模式（非 :{target_port}）的重复本机主机记录。")
+        return True
+    except Exception as exc:
+        log(f"[警告] 清理重复本机主机记录失败: {exc}")
+        return False
+
+
 def _patch_default_user_id(data_file: Path, log: Callable[[str], None]) -> bool:
     """Set data.json's native default_user_id (no-login mode) and seed default WSS camouflage role settings if unset."""
     try:
@@ -800,10 +854,22 @@ def auto_pair(
                 det = s.get(f"{base}/host", params={"host_id": hid}, timeout=10)
                 if det.status_code == 200:
                     hd = det.json().get("host", {})
-                    if hd.get("address") in ("127.0.0.1", "localhost"):
-                        host_id = hid
-                        paired_status = hd.get("paired")
-                        break
+                    addr = str(hd.get("address") or "").strip().lower()
+                    if addr in ("127.0.0.1", "localhost", "::1", "[::1]"):
+                        try:
+                            hport = int(hd.get("http_port") or 0)
+                        except Exception:
+                            hport = 0
+                        if hport == int(stream_port) and host_id is None:
+                            host_id = hid
+                            paired_status = hd.get("paired")
+                        else:
+                            # Isolate modes cleanly: delete cross-mode localhost entries or duplicates
+                            try:
+                                s.delete(f"{base}/host", params={"host_id": hid}, timeout=10)
+                                log(f"已自动隔离移除非当前端口 ({hport}) 的本机主机记录。")
+                            except Exception:
+                                pass
     except Exception:
         pass
 

@@ -198,7 +198,7 @@ class Gateway:
         self._allowed_hosts = set()
         self._allowed_origins = set()
 
-    async def start(self):
+    async def start(self, prefer_alias=False):
         self.server = None
         for cand_port in self.PREFERRED_PORTS:
             try:
@@ -216,7 +216,7 @@ class Gateway:
         self._allowed_origins = {f'http://{h}' for h in self._allowed_hosts}
         with contextlib.suppress(OSError):
             self.server_v6 = await asyncio.start_server(self.handle, '::1', self.port)
-        return self.issue_open_url()
+        return self.issue_open_url(self.alias_origin if prefer_alias else None)
 
     def close(self):
         for srv in (getattr(self, 'server', None), getattr(self, 'server_v6', None)):

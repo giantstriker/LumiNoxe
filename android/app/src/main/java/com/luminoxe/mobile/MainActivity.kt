@@ -138,6 +138,24 @@ class MainActivity : Activity() {
         ).also { directSession = it }
     }
 
+    private fun isolateLoopbackWebSession() {
+        runCatching {
+            webView.stopLoading()
+            webView.clearHistory()
+            val cm = CookieManager.getInstance()
+            for (origin in listOf("http://127.0.0.1", "http://localhost")) {
+                val raw = cm.getCookie(origin) ?: continue
+                raw.split(";").forEach { part ->
+                    val name = part.substringBefore("=").trim()
+                    if (name.isNotEmpty()) {
+                        cm.setCookie(origin, "$name=; Path=/; Max-Age=0")
+                    }
+                }
+            }
+            cm.flush()
+        }
+    }
+
     private fun switchAppMode(nextRaw: String) {
         if (!BuildConfig.ENABLE_HUB || !BuildConfig.ENABLE_DIRECT) return
         val next = if (nextRaw == "direct") "direct" else "hub"
@@ -147,6 +165,7 @@ class MainActivity : Activity() {
         } else {
             "overview"
         }
+        isolateLoopbackWebSession()
         appMode = next
         SecureVault.putString(getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), KEY_APP_MODE, appMode)
         applyActiveAppMode(initialTab = stayTab)
