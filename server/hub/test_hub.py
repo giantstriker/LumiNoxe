@@ -32,11 +32,38 @@ import app as hub_app
 from src.tunnel import EmbeddedTunnelClient
 
 
+_SYNTHETIC_478_JS = (
+    'class V{setCanvasSize(t,A){this.canvas&&!this.isTransferred&&(this.canvas.width=t,this.canvas.height=A)}'
+    'draw(){this.base.setCanvasSize(r,n),A.clearRect(0,0,r,n),A.drawImage(t,0,0,r,n);'
+    'this.base.setCanvasSize(r,n),A.clearRect(0,0,r,n),A.putImageData(t,0,0)}'
+    'poll(A){return A>200&&this.decoder.decodeQueueSize>2}'
+    'onError(t){var A;this.errored=!0,null===(A=this.logger)||void 0===A||A.debug(`VideoDecoder has an error ${"toString"in t?t.toString():`${t}`}`,{type:"fatal"}),console.error(t)}'
+    'reset(){var t;this.translator?this.config&&this.translator.setBaseConfig(this.config):(this.decoder.reset(),this.needsKeyFrame=!0,this.config?this.decoder.configure(this.config):null===(t=this.logger)||void 0===t||t.debug("Failed to configure VideoDecoder because of missing config",{type:"fatal"}))}'
+    'idr(){return"pollRequestIdr"in this.base&&"function"==typeof this.base.pollRequestIdr&&this.base.pollRequestIdr(...arguments)&&(t=!0),t&&(this.requestedIdr=!0),t}'
+    'cleanup(){if(this.decoder.close(),"cleanup"in this.base&&"function"==typeof this.base.cleanup)return this.base.cleanup(arguments)}'
+    'onError2(e){}'
+    'onError(e){var t;this.errored=!0,null===(t=this.logger)||void 0===t||t.debug(`AudioDecoder has an error ${"toString"in e?e.toString():`${e}`}`,{type:"fatal"}),console.error(e)}onOutput(e){this.base.submitSample(e)}setup(e){"setup"in this.base&&"function"==typeof this.base.setup&&this.base.setup(e),this.decoder.configure({codec:"opus",numberOfChannels:e.channels,sampleRate:e.sampleRate})}'
+    'cleanup(){"cleanup"in this.base&&"function"==typeof this.base.cleanup&&this.base.cleanup(),this.decoder.close()}'
+    'onUserInteraction(){if(this.hadUserInteraction=!0,"onUserInteraction"in this.base&&"function"==typeof this.base.onUserInteraction)return this.base.onUserInteraction(...arguments)}}'
+)
+_SYNTHETIC_STREAM_JS = (
+    _SYNTHETIC_478_JS
+    + 'function s(){yield this.peer.setRemoteDescription({type:"answer",sdp:e.answerSdp})}'
+    + 'class W{onIceCandidate(e){var t;if(!e.candidate)return void(null===(t=this.logger)||void 0===t||t.debug("ice gathering finished"));const n=e.candidate.toJSON().candidate;n&&this.pendingIceCandidates.push(n)}sendIceCandidates(){return Ql(this,void 0,void 0,function*(){var e;this.iceCandidateSendTimer=null,null!=this.iceCandidateSendTimer&&ys().clearTimeout(this.iceCandidateSendTimer);for(const t of this.pendingIceCandidates)null===(e=this.logger)||void 0===e||e.debug(`sending ice candidate: ${t}`);if(this.location&&this.pendingIceCandidates.length>0){const e=this.pendingIceCandidates.map(e=>`a=${e}`).join("\\r\\n");yield cs(this.api,this.location,"PATCH",{noUrlModify:!0,trickleIceSdpFrag:e,response:"ignore"}),this.pendingIceCandidates=[]}"complete"!=this.peer.iceGatheringState&&(this.iceCandidateSendTimer=ys().setTimeout(this.boundSendIceCandidates,2e3))})}}'
+    + 'class I{setControlStream(e){this.raiseAllKeys(),this.controlStream=e}'
+    + 'sendControllerAdd(e,t,n){this.controlStream?this.controlStream.send(new Mo.ControllerConnect({controllerNumber:e,ty:Co.Unknown,capabilities:n,supportedButtons:t})):d("Wait for the stream to start before adding a controller","error")}}'
+    + 'function q(){return yield Promise.all(t),e.h264High8444=!1,e}'
+)
+
+
 async def run_tests() -> None:
     js_hits = {"count": 0}
     zp = suite_root / "client" / "packages" / "moonlight-web-v3.0.2-windows.zip"
     import zipfile
-    raw_478_bytes = zipfile.ZipFile(zp).read("package/static/478.js")
+    if zp.is_file():
+        raw_478_bytes = zipfile.ZipFile(zp).read("package/static/478.js")
+    else:
+        raw_478_bytes = _SYNTHETIC_478_JS.encode("utf-8")
 
     # Mock local moonlight-web servers for admin (19890) and alice (19891)
     async def make_mw(port: int, prefix: str, tag: str) -> web.AppRunner:
@@ -491,9 +518,14 @@ async def run_tests() -> None:
         from src.service_manager import ManagedMoonlightWeb
         from src.service_runner import plan_reload, web_restart_backoff
 
-        with zipfile.ZipFile(zp) as zf:
-            for js_fn in ("stream.js", "478.js"):
-                raw_txt = zf.read(f"package/static/{js_fn}").decode("utf-8")
+        if zp.is_file():
+            with zipfile.ZipFile(zp) as zf:
+                for js_fn in ("stream.js", "478.js"):
+                    raw_txt = zf.read(f"package/static/{js_fn}").decode("utf-8")
+                    p_txt, miss = patch_moonlight_js_checked(raw_txt, js_fn, strict=True)
+                    assert not miss and patch_moonlight_js_checked(p_txt, js_fn, strict=True)[0] == p_txt
+        else:
+            for js_fn, raw_txt in (("stream.js", _SYNTHETIC_STREAM_JS), ("478.js", _SYNTHETIC_478_JS)):
                 p_txt, miss = patch_moonlight_js_checked(raw_txt, js_fn, strict=True)
                 assert not miss and patch_moonlight_js_checked(p_txt, js_fn, strict=True)[0] == p_txt
 

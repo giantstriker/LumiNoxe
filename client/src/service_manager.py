@@ -10,7 +10,10 @@ import subprocess
 import sys
 import tempfile
 import time
-import winreg
+try:
+    import winreg
+except ImportError:
+    winreg = None  # type: ignore[assignment]
 from pathlib import Path
 from typing import Callable, Optional
 from xml.sax.saxutils import escape as _xml_escape
@@ -45,25 +48,30 @@ class _PROCESSENTRY32W(ctypes.Structure):
     ]
 
 
-_kernel32 = ctypes.windll.kernel32
-_kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-_kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-_kernel32.Process32FirstW.restype = wintypes.BOOL
-_kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
-_kernel32.Process32NextW.restype = wintypes.BOOL
-_kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
-_kernel32.OpenProcess.restype = wintypes.HANDLE
-_kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-_kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
-_kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-_kernel32.TerminateProcess.restype = wintypes.BOOL
-_kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-_kernel32.CloseHandle.restype = wintypes.BOOL
-_kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+if sys.platform == "win32":
+    _kernel32 = ctypes.windll.kernel32
+    _kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _kernel32.Process32FirstW.restype = wintypes.BOOL
+    _kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    _kernel32.Process32NextW.restype = wintypes.BOOL
+    _kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    _kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    _kernel32.TerminateProcess.restype = wintypes.BOOL
+    _kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+else:
+    _kernel32 = None
 
 
 def _iter_processes() -> list[tuple[int, str]]:
     """Return list of (pid, exe_name_lower) in ~1-3ms using native Toolhelp32."""
+    if _kernel32 is None:
+        return []
     snap = _kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
     if not snap or snap == _INVALID_HANDLE_VALUE:
         return []
@@ -82,6 +90,8 @@ def _iter_processes() -> list[tuple[int, str]]:
 
 
 def _get_process_path(pid: int) -> str:
+    if _kernel32 is None:
+        return ""
     h = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not h:
         return ""
@@ -96,6 +106,8 @@ def _get_process_path(pid: int) -> str:
 
 
 def _terminate_pid(pid: int) -> bool:
+    if _kernel32 is None:
+        return False
     h = _kernel32.OpenProcess(_PROCESS_TERMINATE, False, pid)
     if not h:
         return False
