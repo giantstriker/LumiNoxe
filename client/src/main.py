@@ -196,7 +196,11 @@ def run_self_test(out_file: str | None = None) -> int:
 
     def emit(s: str) -> None:
         lines.append(s)
-        print(s)
+        try:
+            print(s)
+        except UnicodeEncodeError:
+            enc = getattr(sys.stdout, "encoding", None) or "ascii"
+            print(s.encode(enc, errors="replace").decode(enc, errors="replace"))
 
     from . import __version__ as _cli_ver
     from . import net_traversal as _nt  # noqa: F401
