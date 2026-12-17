@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "overlay_rev": 115,
+  "overlay_rev": 116,
   "client_version": "1.0.7",
   "modules": [
     {
@@ -27,8 +27,8 @@
       "scope": "all",
       "core": true,
       "order": 20,
-      "size": 136997,
-      "sha256": "eaee0be32c2016dc03e7b423c30a5628bd9818680e1dc96fbe3e5809217ee742"
+      "size": 137009,
+      "sha256": "67ac52ad220efdf9218b53912a884a34e7e654c405e9f124edf650d1da89bd65"
     },
     {
       "id": "sunshine_sync",
@@ -36,8 +36,8 @@
       "scope": "index",
       "core": false,
       "order": 30,
-      "size": 97986,
-      "sha256": "080b142105f354f07204968c0358bb40442a4defa0030a898827e6bb11a483b1"
+      "size": 98010,
+      "sha256": "1d9e195ad530f91d7116026343b1141985a6b83f130491710cf19296b8f6576d"
     },
     {
       "id": "stats_hud",
@@ -45,8 +45,8 @@
       "scope": "stream",
       "core": false,
       "order": 40,
-      "size": 133993,
-      "sha256": "527839bddf3a78876d0d0d8b6db213d9f61876117efdc4f262fe074c9677f21d"
+      "size": 134013,
+      "sha256": "ea9ab2d3927adca5f71d4750fe492fbd5becd9c80f27ceaa67ee67a4c224ba67"
     },
     {
       "id": "cursor_hide",
@@ -81,8 +81,8 @@
       "scope": "stream",
       "core": false,
       "order": 80,
-      "size": 186478,
-      "sha256": "d18f6507bc118b062e2b5c7f5cc48aaf22cdaa98687c94d71b598ebc17e5361f"
+      "size": 186524,
+      "sha256": "48e219291a528e85e1ed04401eb40c8b3c67aa478b97636fae47a5a66bfff34a"
     }
   ]
 }

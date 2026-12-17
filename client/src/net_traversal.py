@@ -1990,7 +1990,7 @@ class IPv6UdpBridgeManager:
                     )
                 self._log(
                     f"[IPv6直连桥] 已为会话建立 IPv6 UDP 转发 [::]:{bridge.v6_port} -> {target_ip}:{target_port} "
-                    f"(注入 {len(v6_addrs)} 条公网 IPv6 host 候选, 初始打洞={bridge.v6_punches_sent})"
+                    f"(注入 {len(v6_addrs)} 条公网 IPv6 host 候选, 初始穿透包={bridge.v6_punches_sent})"
                 )
             except Exception as exc:
                 self._log(f"[IPv6直连桥] 创建转发器失败: {exc}")
@@ -2045,7 +2045,7 @@ class IPv6UdpBridgeManager:
             sent = sess.punch_ipv6_candidates(v6_peers)
             if sent > 0:
                 total += sent
-                self._log(f"[IPv6直连桥] 收到 Trickle ICE IPv6 候选，已主动外发 {sent} 路 IPv6 防火墙打洞包")
+                self._log(f"[IPv6直连桥] 收到 Trickle ICE IPv6 候选，已主动外发 {sent} 路 IPv6 防火墙穿透探测包")
         return total
 
     def close_session(self, location_or_path: str) -> None:
@@ -3134,12 +3134,12 @@ class _AggressivePunchSession:
             if self.established:
                 bypass_tag = f", TUN绕过=if{use_tun_bypass_if}" if use_tun_bypass_if > 0 else ""
                 self._log(
-                    f"[协同暴力打洞] {self.role}({self.bday_role}) 打洞成功! 方式={self.method}, 耗时={self.elapsed_ms}ms, "
+                    f"[协同穿透] {self.role}({self.bday_role}) NAT 穿透成功! 方式={self.method}, 耗时={self.elapsed_ms}ms, "
                     f"探测端口数={self.sockets_opened}, 发包={self.probes_sent}{bypass_tag}"
                 )
             else:
                 self._log(
-                    f"[协同暴力打洞] {self.role}({self.bday_role}) 未在 {int(timeout_secs*1000)}ms 内直连命中 "
+                    f"[协同穿透] {self.role}({self.bday_role}) 未在 {int(timeout_secs*1000)}ms 内直连命中 "
                     f"(探测端口数={self.sockets_opened}, 发包={self.probes_sent})，回落标准路径"
                 )
             if on_result:

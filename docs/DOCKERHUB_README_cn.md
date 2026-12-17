@@ -55,6 +55,6 @@ docker run -d --name luminoxe --restart unless-stopped --network host \
 
 1. **放行云防火墙**：`443/tcp`（Nginx HTTPS）、`43478/tcp+udp`、`49160-49200/udp`。
 2. **配置宿主机 Nginx**：HTTPS 反代并透传 WebSocket 至 `http://127.0.0.1:18000`（参考 [`server/nginx-existing-example.conf`](https://github.com/giantstriker/LumiNoxe/blob/main/server/nginx-existing-example.conf)）。
-3. **初始化接入**：访问 `https://<域名>/setup` 创建管理员账号后，在客户端切换至 **Hub 云私服模式** 一键接入。
+3. **初始化接入**：访问 `https://<域名>/setup` 创建管理员账号后，在客户端切换至 **Hub 云网关模式** 一键接入。
 
 遵循 **GPL-3.0-or-later** 协议，完整条款与上游声明见 [GitHub 仓库](https://github.com/giantstriker/LumiNoxe)（`LICENSE`、`NOTICE_cn.md`、`THIRD_PARTY_LICENSES_cn.md`）。

@@ -1451,7 +1451,7 @@ class EmbeddedTunnelClient:
                             {
                                 "ok": False,
                                 "error": "self_stream_forbidden",
-                                "message": "已禁止本机对自己串流，防止画面递归捕获导致屏幕卡死",
+                                "message": "已禁止本机对自己串流，防止画面递归捕获导致界面无响应",
                             },
                             ensure_ascii=False,
                         ).encode("utf-8")

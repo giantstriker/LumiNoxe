@@ -328,7 +328,7 @@ class MainActivity : Activity() {
                         val ck = try { CookieManager.getInstance().getCookie(curUrl) ?: "" } catch (_: Throwable) { "" }
                         if (curUrl.isNotEmpty() && ck.contains("lp_portal_session=")) {
                             p2pHelper.connectOrUpdate(curUrl, ck)
-                            Toast.makeText(this, "已触发打洞助手重连", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this, "已触发穿透助手重连", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(this, "请先在网页端完成登录", Toast.LENGTH_SHORT).show()
                         }

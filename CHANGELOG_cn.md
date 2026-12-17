@@ -5,7 +5,7 @@
 ## [v1.1.0] - 2026-12-17
 
 ### 新增与变更
-- **双模式融合客户端（`Hub 云私服` ↔ `Direct 直连`）**：
+- **双模式融合客户端（`Hub 云网关` ↔ `Direct 直连`）**：
   - 将去中心化 Direct P2P 模式（`client/src/direct/`）合入 Windows 与 Android（`full` 双模式版与 `lite` 纯直连版），支持界面内无损切换、记忆 `client_mode` / `last_mode` 开机自启与 `SYSTEM` 锁屏重连。
   - 实现 Ed25519 + X25519 + ChaCha20-Poly1305 混淆 Wire v2 直连通道、Windows DPAPI 与 Android Keystore 本地密钥存储（`SecureVault`）、EasyTier 运行时自动校验拉取、纯 Python 二维码生成（`qrgen.py`）与 P2P 对端增量更新。
 - **双模式 Warm Paper 界面一致化**：
@@ -14,11 +14,11 @@
   - 修复 Android WebView 横屏视口缩放与退出浮窗点击穿透；修复 PyInstaller 精简环境缺失隐藏导入（`tkinter.font`、`PIL.ImageDraw`、`dnslib`、`segno`、`cryptography`）并确保安装包预置 `src/direct/*.py` 与 `.runtime/easytier/`。
 
 ## [v1.0.7] - 2026-12-16
-- 帧速模式拆分为**中继**（`1–25 Mbps`）与 **P2P**（最高 `40 Mbps / 90 FPS`）独立子配置；新增非对称 NAT 3↔4 生日悖论协同打洞（`ota_r13`）及 Windows 虚拟 TUN 代理自动绕过（`IP_UNICAST_IF`，`ota_r18`）。
+- 帧速模式拆分为**中继**（`1–25 Mbps`）与 **P2P**（最高 `40 Mbps / 90 FPS`）独立子配置；新增非对称 NAT 3↔4 多端口协同穿透（`ota_r13`）及 Windows 虚拟 TUN 代理自动绕过（`IP_UNICAST_IF`，`ota_r18`）。
 - 静态资源改为 Hub 内存直出 + Gzip + 强缓存；UDP 转发路径升级零拷贝与高线程优先级（`ota_r20`–`r21`），增加公网 `16ms` 播放缓冲与默认关闭的 ABR 熔断开关（`lp_abr_enabled_v2`）。
 
 ## [v1.0.6] - 2026-12-16
-- 拆分为**安全模式**（`5 Mbps` / WSS）与**帧数模式**（`15 Mbps` / P2P 优先）独立画质档位；通过双栈 IPv6 STUN 与建链前 SPI 出站预打洞实现首连无感自动 P2P。
+- 拆分为**安全模式**（`5 Mbps` / WSS）与**帧数模式**（`15 Mbps` / P2P 优先）独立画质档位；通过双栈 IPv6 STUN 与建链前 SPI 出站预穿透实现首连无感自动 P2P。
 
 ## [v1.0.5] - 2026-12-16
 - 新增约 265 KB A/B 双槽增量客户 OTA 自动更新器（路径白名单、SHA-256 校验、隔离自检与连续 2 次失败自动回滚）。

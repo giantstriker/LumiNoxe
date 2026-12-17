@@ -7,7 +7,7 @@ All notable changes to LumiNoxe are documented below.
 ## [v1.1.0] - 2026-12-17
 
 ### Added & Changed
-- **Merged Dual-Mode Client (`Hub 云私服` ↔ `Direct 直连`)**:
+- **Merged Dual-Mode Client (`Hub 云网关` ↔ `Direct 直连`)**:
   - Integrated decentralized Direct P2P mode (`client/src/direct/`) into Windows and Android (`full` dual-mode & `lite` direct-only flavors) with in-place mode switching and preserved `client_mode` / `last_mode` autostart & `SYSTEM` boot reconnection.
   - Added Ed25519 + X25519 + ChaCha20-Poly1305 obfuscated Wire v2 direct links, Windows DPAPI & Android Keystore secret storage (`SecureVault`), auto-fetched EasyTier runtime, pure-Python QR pairing (`qrgen.py`), and desktop/mobile P2P incremental overlay OTA sync.
 - **Unified Warm Paper UI & Responsive Layout**:

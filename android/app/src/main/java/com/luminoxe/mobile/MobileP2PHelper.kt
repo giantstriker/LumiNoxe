@@ -481,7 +481,7 @@ class MobileP2PHelper(
             put("ipv4_udp_ok", r1 != null)
             put("port_allocation", if (natLevel == 4) "random" else "fixed")
             put("port_stride", 0)
-            put("recommendation", if (v6Ok) "IPv6 P2P 直连" else if (natLevel == 4) "协同生日碰撞打洞" else "UDP 直连打洞")
+            put("recommendation", if (v6Ok) "IPv6 P2P 直连" else if (natLevel == 4) "多端口协同穿透" else "UDP 直连穿透")
         }
     }
 

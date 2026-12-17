@@ -687,9 +687,9 @@
       route: "链路",
       p2p: "P2P 直连",
       turn: "TURN 中转",
-      ws: "WSS 443 伪装",
+      ws: "WSS 443 隧道",
       connecting: "连接中...",
-      afkTag: "省流挂机中",
+      afkTag: "低带宽待机",
       idrReset: "重置",
       reconn: "重连",
       recoveringFrame: "画面恢复中…",
@@ -715,9 +715,9 @@
       route: "連線",
       p2p: "P2P 直連",
       turn: "TURN 中繼",
-      ws: "WSS 443 偽裝",
+      ws: "WSS 443 隧道",
       connecting: "連線中...",
-      afkTag: "省流掛機中",
+      afkTag: "低頻寬待機",
       idrReset: "重置",
       reconn: "重連",
       recoveringFrame: "畫面恢復中…",
@@ -1215,7 +1215,7 @@
       stun_direct: "直连",
       stride_predict: "步长预测",
       pba_window: "PBA块",
-      birthday_collision: "生日碰撞",
+      birthday_collision: "多端口概率",
     };
     const isHelperRoute = isHelperCandidateMatch(m.routeKind, m.routeDetail, m.remoteAddress, m.remotePort);
     const baseRouteTxt = m.routeKind === "p2p" ? (isHelperRoute ? "P2P协同" : T.p2p) : (m.routeKind === "turn" ? T.turn : (m.routeKind === "ws" ? T.ws : "--"));
@@ -1763,7 +1763,7 @@
         "font:600 12px/1.3 -apple-system,BlinkMacSystemFont,'Segoe UI','Microsoft YaHei',sans-serif;" +
         "box-shadow:0 8px 24px rgba(0,0,0,0.45);backdrop-filter:blur(8px);cursor:auto !important;";
       const rttPart = probeResult.rttMs != null ? ` ${probeResult.rttMs}ms` : "";
-      const famPart = probeResult.isHelper ? (probeResult.methodLabel || "协同打洞") : (probeResult.isV6 ? "IPv6" : "IPv4");
+      const famPart = probeResult.isHelper ? (probeResult.methodLabel || "协同穿透") : (probeResult.isV6 ? "IPv6" : "IPv4");
       const lbl = document.createElement("span");
       lbl.textContent = probeResult.isHelper
         ? `⚡ P2P 协同直连已就绪 (${famPart}${rttPart})`
@@ -1956,13 +1956,13 @@
                 stun_direct: "直连协同",
                 stride_predict: "步长预测",
                 pba_window: "PBA块",
-                birthday_collision: "生日碰撞",
+                birthday_collision: "多端口概率",
               };
               finalResult = {
                 ok: true,
                 isHelper: true,
                 method: hpData.method || "helper",
-                methodLabel: hpMap[hpData.method] || "协同打洞",
+                methodLabel: hpMap[hpData.method] || "协同穿透",
                 rttMs: hpData.rtt_ms != null ? Math.round(Number(hpData.rtt_ms)) : null,
               };
               hit = true;
@@ -2297,7 +2297,7 @@
         code: "relay_limited",
         grade: loss < 0.5 && rtt < 70 ? "良好" : "一般",
         gradeCls: loss < 0.5 && rtt < 70 ? "lp-good" : "lp-warn",
-        cause: m.routeKind === "ws" ? "当前走 WSS 443 兜底隧道" : "当前经云端 TURN 中转",
+        cause: m.routeKind === "ws" ? "当前走 WSS 443 回退隧道" : "当前经云端 TURN 中转",
         recMbps: Math.round(targetMbps * 10) / 10,
         advice: "后台正周期性探测直连，可用时将提示一键升级 P2P",
       };
@@ -2618,7 +2618,7 @@
 
   async function runHelperPunchTest() {
     if (!DIAG_NODE_ID || DIAG_IS_LAN) {
-      latestHelperPunchTest = { ok: false, error: "lan_session", message: "当前已是局域网直连，无需公网协同打洞" };
+      latestHelperPunchTest = { ok: false, error: "lan_session", message: "当前已是局域网直连，无需公网协同 NAT 穿透" };
       return latestHelperPunchTest;
     }
     const hpHdrs = {};
@@ -2662,8 +2662,8 @@
     const mapBhMap = { direct_public: "无 NAT 直通", endpoint_independent: "端点无关 (稳定)", address_or_port_dependent: "目标相关 (变化)", udp_blocked: "UDP 受阻", unknown: "待测" };
     const fltBhMap = { endpoint_independent: "全放行 (EIF)", address_dependent: "地址受限 (ADF)", address_and_port_dependent: "端口受限 (APDF)", blocked: "阻断", unknown: "未知" };
     const allocMap = { preserving: "保端口", stable_mapped: "固定映射", sequential: `顺序步长 (${nc.port_stride >= 0 ? "+" : ""}${nc.port_stride || 0})`, pba_block: `PBA 端口块 (Δ${nc.port_stride || 0})`, random: "随机端口", multi_egress: "多出口 IP", unknown: "--" };
-    const recMap = { prefer_ipv6: "IPv6 P2P 直连", direct_ipv4: "公网 IPv4 直连", port_mapped_ipv4: "映射端口 IPv4 直连", standard_ice: "标准 ICE 直连", helper_punch_or_ipv6: "同局域网协同暴力打洞 / IPv6", turn_likely: "TURN / WSS 兜底" };
-    const methodMap = { ipv6_direct: "IPv6 双向打洞", upnp_mapped: "UPnP/PCP 公网映射", lan_direct: "同局域网直连", stun_direct: "STUN 直接命中", stride_predict: "NAT 步长预测命中", pba_window: "PBA 端口块命中", birthday_collision: "生日悖论多端口碰撞命中", failed: "未命中" };
+    const recMap = { prefer_ipv6: "IPv6 P2P 直连", direct_ipv4: "公网 IPv4 直连", port_mapped_ipv4: "映射端口 IPv4 直连", standard_ice: "标准 ICE 直连", helper_punch_or_ipv6: "同局域网协同穿透 / IPv6", turn_likely: "TURN / WSS 回退链路" };
+    const methodMap = { ipv6_direct: "IPv6 双向穿透", upnp_mapped: "UPnP/PCP 公网映射", lan_direct: "同局域网直连", stun_direct: "STUN 直接命中", stride_predict: "NAT 步长预测命中", pba_window: "PBA 端口块命中", birthday_collision: "多端口概率穿透命中", failed: "未命中" };
 
     const natLbl = nc.nat_label || hostNatLabel || (hostNatLevel ? `NAT ${hostNatLevel}` : labelNat(hostNatType, hostHasV6));
     const pmProtoTxt = pm.active ? `${String(pm.protocol || "ok").toUpperCase()} (${pm.mapped_count || 0}口 · ${pm.mapping_verified ? "公网验证通过" : "内网/未验"})` : "无映射 (PCP/NAT-PMP/UPnP 不可用)";
@@ -2679,17 +2679,17 @@
     let helperPunchLine = "";
     if (lastP) {
       if (lastP.ok) {
-        helperPunchLine = `<div class="nd-row"><span class="nd-k">协同暴力打洞实测</span><span class="nd-v lp-good">✅ ${methodMap[lastP.method] || lastP.method} · ${lastP.elapsed_ms}ms · ${lastP.sockets_opened}口</span></div>`;
+        helperPunchLine = `<div class="nd-row"><span class="nd-k">协同 NAT 穿透实测</span><span class="nd-v lp-good">✅ ${methodMap[lastP.method] || lastP.method} · ${lastP.elapsed_ms}ms · ${lastP.sockets_opened}口</span></div>`;
       } else {
-        helperPunchLine = `<div class="nd-row"><span class="nd-k">协同暴力打洞实测</span><span class="nd-v lp-warn">⚠ ${lastP.message || lastP.error || "未命中，已保留 TURN/WSS 兜底"}</span></div>`;
+        helperPunchLine = `<div class="nd-row"><span class="nd-k">协同 NAT 穿透实测</span><span class="nd-v lp-warn">⚠ ${lastP.message || lastP.error || "未命中，已保留 TURN/WSS 回退链路"}</span></div>`;
       }
     } else if (hpLive) {
-      helperPunchLine = `<div class="nd-row"><span class="nd-k">本次会话协同打洞</span><span class="nd-v lp-good">✅ ${methodMap[hpLive.method] || hpLive.method} (${hpLive.elapsed})</span></div>`;
+      helperPunchLine = `<div class="nd-row"><span class="nd-k">本次会话协同穿透</span><span class="nd-v lp-good">✅ ${methodMap[hpLive.method] || hpLive.method} (${hpLive.elapsed})</span></div>`;
     }
 
     const traversalHtml = `
       <div class="nd-box" id="lp-nd-traversal">
-        <div class="nd-k" style="margin-bottom:5px;color:#93c5fd;font-weight:700;">🛡️ 被控端 NAT 0~7 精细诊断 & 协同打洞</div>
+        <div class="nd-k" style="margin-bottom:5px;color:#93c5fd;font-weight:700;">🛡️ 被控端 NAT 0~7 精细诊断 & 协同穿透</div>
         <div class="nd-grid">
           <div class="nd-row"><span class="nd-k">UDP NAT 等级</span><span class="nd-v">${natLbl}</span></div>
           <div class="nd-row"><span class="nd-k">IPv4 地址类型</span><span class="nd-v">${addrTypeMap[nc.ipv4_addr_type] || "--"}${nc.multi_egress ? " (多出口)" : ""}</span></div>
@@ -2841,7 +2841,7 @@
           <div id="lp-nd-live"></div>
           <div id="lp-nd-status" style="font-size:11.5px;color:#7dd3fc;margin-bottom:6px;min-height:16px;"></div>
           <div class="nd-actions">
-            <button type="button" class="nd-btn" id="lp-nd-punch">⚡ 实测协同暴力打洞 (Helper↔Host)</button>
+            <button type="button" class="nd-btn" id="lp-nd-punch">⚡ 实测协同 NAT 穿透 (Helper↔Host)</button>
             <button type="button" class="nd-btn" id="lp-nd-bench">🚀 HTTPS/UDP 对比与缓冲膨胀测试</button>
             <button type="button" class="nd-btn" id="lp-nd-step">📶 阶梯码率压测 (2→20M)</button>
           </div>
@@ -2863,12 +2863,12 @@
       const stepBtn = ov.querySelector("#lp-nd-step");
       punchBtn.addEventListener("click", async () => {
         punchBtn.disabled = true;
-        stEl.textContent = "正在通过云端协调同局域网 Helper 与被控端执行 3 阶梯暴力打洞 (IPv6/UPnP → 步长/PBA → 生日碰撞)…";
+        stEl.textContent = "正在通过云端协调同局域网 Helper 与被控端执行 3 阶梯协同穿透 (IPv6/UPnP → 步长/PBA → 多端口概率)…";
         try {
           const res = await runHelperPunchTest();
           if (res && res.ok) {
             const probesPart = res.probes_sent ? `，发包=${res.probes_sent}` : "";
-            stEl.textContent = `✅ 协同暴力打洞成功！方式=${res.method}，耗时=${res.elapsed_ms}ms，探测端口数=${res.sockets_opened}${probesPart}`;
+            stEl.textContent = `✅ 协同 NAT 穿透成功！方式=${res.method}，耗时=${res.elapsed_ms}ms，探测端口数=${res.sockets_opened}${probesPart}`;
             if ((detectedStreamTransport === "relay" || detectedStreamTransport === "ws") &&
                 window.__LP_ICE_STRATEGY__ && typeof window.__LP_ICE_STRATEGY__.triggerP2PUpgrade === "function") {
               const upBtn = document.createElement("button");
@@ -2885,10 +2885,10 @@
               stEl.appendChild(upBtn);
             }
           } else {
-            stEl.textContent = `⚠ ${(res && (res.message || res.error)) || "协同打洞未命中"}`;
+            stEl.textContent = `⚠ ${(res && (res.message || res.error)) || "协同 NAT 穿透未命中"}`;
           }
         } catch (_e) {
-          stEl.textContent = "⚠ 协同打洞测试请求失败";
+          stEl.textContent = "⚠ 协同 NAT 穿透测试请求失败";
         } finally {
           punchBtn.disabled = false;
           renderNetDiagModalBody();

@@ -2,7 +2,7 @@
 
 # LumiNoxe
 
-支持 **Hub 云私服模式** 与 **Direct 去中心化直连模式** 双模切换的轻量级远程串流整合方案，围绕 **[Foundation Sunshine](https://github.com/AlkaidLab/foundation-sunshine)**、**[Moonlight Web Stream (`moonlight-web`)](https://github.com/MrCreativ3001/moonlight-web-stream)**、**[coturn](https://github.com/coturn/coturn)** 与 **[EasyTier](https://github.com/EasyTier/EasyTier)** 构建。
+支持 **Hub 云网关模式** 与 **Direct 去中心化直连模式** 双模切换的轻量级远程串流整合方案，围绕 **[Foundation Sunshine](https://github.com/AlkaidLab/foundation-sunshine)**、**[Moonlight Web Stream (`moonlight-web`)](https://github.com/MrCreativ3001/moonlight-web-stream)**、**[coturn](https://github.com/coturn/coturn)** 与 **[EasyTier](https://github.com/EasyTier/EasyTier)** 构建。
 
 > **上游声明**：所有底层画面采集、GPU 硬件编码、虚拟显示/键鼠/手柄驱动、Moonlight 协议、WebRTC/WSS 网页播放、STUN/TURN 中继与 EasyTier 组网均由上述上游开源项目提供；LumiNoxe 仅负责双模式编排、P2P 穿透辅助、跨端自动化打包及网页增强插件。
 
@@ -26,15 +26,15 @@ LumiNoxe/
 ## 核心能力
 
 1. **Windows 双模式被控/控制端（`client/`）**：
-   - **Hub 云私服模式**：内置多路复用 WSS 反向隧道（复用 HTTPS 443，无需独立 `frpc`）、可选 `SYSTEM` 级开机服务（支持锁屏解锁与 UAC 远控）、双栈 IPv6 UDP 桥、`PCP`/`NAT-PMP`/`UPnP` 自动端口映射、非对称 NAT 3↔4 生日悖论协同打洞及代理虚拟网卡绕过（`IP_UNICAST_IF`）。
+   - **Hub 云网关模式**：内置多路复用 WSS 反向隧道（复用 HTTPS 443，无需独立 `frpc`）、可选 `SYSTEM` 级开机服务（支持锁屏解锁与 UAC 远控）、双栈 IPv6 UDP 桥、`PCP`/`NAT-PMP`/`UPnP` 自动端口映射、非对称 NAT 3↔4 多端口协同穿透及代理虚拟网卡绕过（`IP_UNICAST_IF`）。
    - **Direct 纯直连模式**：无需中心服务器，基于 Ed25519 身份私钥、X25519 + ChaCha20-Poly1305 混淆传输、EasyTier + mDNS 发现、Windows DPAPI 本地加密存储与二维码/口令配对。
    - **统一界面与网页插件**：Warm Paper 界面适配 360p–4K、支持界面内无损切换双模式与四语言；网页注入插件提供安全/帧数双模式、实时性能诊断、Sunshine 参数同步、Game Mode 无限视角锁定、手机/手柄陀螺仪透传与虚拟按键。
 
 2. **单容器服务端网关（`server/`）**：
-   - 单容器集成 `luminoxe-hub`（`127.0.0.1:18000`）与 `coturn`，支持首次 `/setup` 初始化管理员、`/admin` 邀请码管理、`scrypt` 异步哈希存储、离线区域感知 SVG 验证码、同局域网自动本地串流及单账号顶号限制（`MAX_STREAMS_PER_USER=1`）。
+   - 单容器集成 `luminoxe-hub`（`127.0.0.1:18000`）与 `coturn`，支持首次 `/setup` 初始化管理员、`/admin` 邀请码管理、`scrypt` 异步哈希存储、离线区域感知 SVG 验证码、同局域网自动本地串流及单账号会话抢占限制（`MAX_STREAMS_PER_USER=1`）。
 
 3. **Android 伴侣客户端（`android/`）**：
-   - 提供 `arm64-v8a` 双风味打包：**`full`**（`LumiNoxe-Full` 双模式）与 **`lite`**（`LumiNoxe-Direct` 纯直连精简版），集成 Keystore 密钥库、后台 EasyTier P2P 协同打洞、扫码配对及 Android 12+ 外接 USB/蓝牙手柄原生六轴陀螺仪透传。
+   - 提供 `arm64-v8a` 双风味打包：**`full`**（`LumiNoxe-Full` 双模式）与 **`lite`**（`LumiNoxe-Direct` 纯直连精简版），集成 Keystore 密钥库、后台 EasyTier P2P 协同穿透、扫码配对及 Android 12+ 外接 USB/蓝牙手柄原生六轴陀螺仪透传。
 
 ## 快速开始
 

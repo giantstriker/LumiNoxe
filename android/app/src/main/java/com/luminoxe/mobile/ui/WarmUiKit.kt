@@ -425,7 +425,7 @@ object WarmUiKit {
                 setPadding(0, dp(ctx, 2), 0, dp(ctx, 10))
             })
             val modeOpts = listOf(
-                "hub" to ("Hub 云私服模式" to "登录自建 Hub，支持自动 P2P 打洞与云中转兜底"),
+                "hub" to ("Hub 云网关模式" to "登录自建 Hub，支持自动 NAT 穿透与云中转回退"),
                 "direct" to ("Direct 无中心直连模式" to "无需中心服务器，扫码绑定 + 动态口令直连主机")
             )
             val modeRows = mutableMapOf<String, Triple<LinearLayout, ImageView, TextView>>()
@@ -586,7 +586,7 @@ object WarmUiKit {
                 setPadding(0, 0, 0, dp(ctx, 8))
             }
             p2pHead.addView(TextView(ctx).apply {
-                text = "本机 P2P 协同打洞助手"
+                text = "本机 P2P 协同穿透助手"
                 textSize = 14.5f
                 setTypeface(Typeface.DEFAULT, Typeface.BOLD)
                 setTextColor(WarmPalette.INK)
@@ -627,7 +627,7 @@ object WarmUiKit {
 
             val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
             p2p.onReconnect?.let { rec ->
-                val (recBtn, _, _) = compactButton(ctx, R.drawable.ic_p2p_bolt, "重连打洞助手", WarmPalette.CLAY, WarmPalette.WHITE) {
+                val (recBtn, _, _) = compactButton(ctx, R.drawable.ic_p2p_bolt, "重连穿透助手", WarmPalette.CLAY, WarmPalette.WHITE) {
                     rec()
                     refreshP2p?.invoke()
                 }

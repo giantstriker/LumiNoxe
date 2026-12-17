@@ -728,7 +728,7 @@ class ModeSwitchBar(tk.Frame):
     def __init__(self, parent: tk.Widget, current_mode: str, on_select) -> None:
         super().__init__(parent, bg=PALETTE["OAT"], highlightbackground=PALETTE["LINE"], highlightthickness=1, padx=3, pady=2)
         self._btns: dict[str, PillButton] = {}
-        for idx, (key, label) in enumerate((("hub", "Hub 云私服"), ("direct", "Direct 直连"))):
+        for idx, (key, label) in enumerate((("hub", "Hub 云网关"), ("direct", "Direct 直连"))):
             active = (key == current_mode)
             btn = PillButton(
                 self,
@@ -1088,7 +1088,7 @@ class LumiNoxeClientApp(tk.Tk):
         if self._active_mode == "direct":
             return pystray.Menu(
                 pystray.MenuItem(self._t("tray_show"), lambda icon, item: self.after(0, self._show_window), default=True),
-                pystray.MenuItem("切换至 Hub 云私服模式", lambda icon, item: self.after(0, self._switch_to_hub_mode)),
+                pystray.MenuItem("切换至 Hub 云网关模式", lambda icon, item: self.after(0, self._switch_to_hub_mode)),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem(self._t("tray_quit"), lambda icon, item: self.after(0, self._quit_app)),
             )
@@ -2149,7 +2149,7 @@ class LumiNoxeClientApp(tk.Tk):
                     extract=False,
                 )
             else:
-                self._log("缓存与旧进程已清理完毕（尚未填写服务端地址与接入密钥，请在一键接入页填写后启动）。")
+                self._log("缓存与旧进程已清理完毕（尚未填写服务端地址与接入密钥，请在“1. 一键接入配置”填写后启动）。")
 
         self._run_bg(self._t("busy_clean_restart"), _work)
 
@@ -2523,7 +2523,7 @@ class LumiNoxeClientApp(tk.Tk):
             mb_map = {"direct_public": "无 NAT 直通", "endpoint_independent": "端点无关 (稳定)", "address_or_port_dependent": "目标相关 (变化)", "udp_blocked": "UDP 受阻", "unknown": "未知"}
             fb_map = {"endpoint_independent": "全放行 (EIF)", "address_dependent": "地址受限 (ADF)", "address_and_port_dependent": "端口受限 (APDF)", "blocked": "阻断", "unknown": "未知"}
             al_map = {"preserving": "保端口", "stable_mapped": "固定映射", "sequential": f"顺序步长 ({prof.get('port_stride', 0):+d})", "pba_block": f"PBA 端口块 (Δ{prof.get('port_stride', 0)})", "random": "随机端口", "multi_egress": "多出口 IP", "unknown": "--"}
-            rec_map = {"prefer_ipv6": "IPv6 P2P 直连", "direct_ipv4": "公网 IPv4 直连", "port_mapped_ipv4": "映射端口 IPv4 直连", "standard_ice": "标准 ICE 直连", "helper_punch_or_ipv6": "同局域网协同暴力打洞 / IPv6", "turn_likely": "TURN / WSS 兜底"}
+            rec_map = {"prefer_ipv6": "IPv6 P2P 直连", "direct_ipv4": "公网 IPv4 直连", "port_mapped_ipv4": "映射端口 IPv4 直连", "standard_ice": "标准 ICE 直连", "helper_punch_or_ipv6": "同局域网协同穿透 / IPv6", "turn_likely": "TURN / WSS 回退链路"}
             pm = prof.get("port_mapping") if isinstance(prof.get("port_mapping"), dict) else {}
             proto = str(pm.get("protocol") or "none").lower()
 

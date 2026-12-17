@@ -1555,7 +1555,7 @@ class Desktop:
         wrap.pack(fill='both', expand=True)
         tk.Label(wrap, text='EasyTier 信令节点列表', bg=PALETTE['PAPER'], fg=PALETTE['INK'],
                  font=('Georgia', 15, 'bold')).pack(anchor='w')
-        tk.Label(wrap, text='支持批量粘贴多行或分隔节点 URI（tcp://、udp://、ws://、wss://），保存后自动执行连通性粗扫描并剔除不可达节点。',
+        tk.Label(wrap, text='支持批量粘贴多行或分隔节点 URI（tcp://、udp://、ws://、wss://），保存后自动执行连通性探测并剔除不可达节点。',
                  bg=PALETTE['PAPER'], fg=PALETTE['MUTED'], font=('Segoe UI', 8), wraplength=440, justify='left').pack(anchor='w', pady=(4, 10))
 
         if self.probe_results:

@@ -352,7 +352,7 @@ class DirectSessionManager(
         scanInProgress = true
         if (hosts.isNotEmpty() && autoStartP2pAfter) {
             hosts.filter { it.client == null && it.origin.isEmpty() }.forEach {
-                it.status = "正在粗扫描 ${peers.size} 个 EasyTier 服务器..."
+                it.status = "正在探测 ${peers.size} 个 EasyTier 节点连通性..."
             }
         }
         refreshUi()
@@ -387,7 +387,7 @@ class DirectSessionManager(
         configuredPeers = loadSavedPeers()
         loadHosts()
         hosts.forEach {
-            it.status = "正在粗扫描 EasyTier 服务器..."
+            it.status = "正在探测 EasyTier 节点连通性..."
         }
         showTab(initialTab)
         runCoarsePeerScan(autoStartP2pAfter = hosts.isNotEmpty())
@@ -700,7 +700,7 @@ class DirectSessionManager(
 
         val (rescanBtn, _, _) = makeActionButton(
             R.drawable.ic_refresh,
-            "重新粗扫描",
+            "节点探测",
             Palette.PAPER,
             Palette.LINE,
             Palette.INK,
@@ -975,7 +975,7 @@ class DirectSessionManager(
                         activity, R.drawable.ic_screen, "管理 EasyTier 服务器列表", "编辑公网节点并重新测速筛选"
                     ) { showServerListEditor() }.first)
                     etSetCard.addView(WarmUiKit.actionButton(
-                        activity, R.drawable.ic_refresh, "重新粗扫描 EasyTier 节点", "剔除不可达中继节点"
+                        activity, R.drawable.ic_refresh, "重新探测 EasyTier 节点", "剔除不可达中继节点"
                     ) {
                         runCoarsePeerScan(autoStartP2pAfter = false)
                         switchTab("overview")
@@ -1491,7 +1491,7 @@ class DirectSessionManager(
         statusTitleView?.text = when {
             totalHosts == 0 -> "准备添加被控电脑"
             connectedCount > 0 -> "已就绪 $connectedCount 台主机 · 请在下方选择进入哪一台"
-            scanInProgress -> "正在粗扫描 EasyTier 公网节点..."
+            scanInProgress -> "正在探测 EasyTier 公网节点..."
             connectingCount > 0 -> "正在自动握手全部已绑定主机（$totalHosts 台）"
             else -> "已绑定 $totalHosts 台主机（当前已暂停）"
         }
@@ -1513,7 +1513,7 @@ class DirectSessionManager(
         etStatusBadge?.apply {
             when {
                 scanInProgress -> {
-                    text = "● 粗扫描中..."
+                    text = "● 节点探测中..."
                     setTextColor(Palette.RUST)
                     background = roundedBg(Palette.PEACH, 0, 99)
                 }
@@ -1977,7 +1977,7 @@ class DirectSessionManager(
         card.addView(head)
 
         card.addView(TextView(activity).apply {
-            text = "可批量粘贴多个节点地址（每行或空格/逗号分隔，支持 tcp://、udp://、ws://、wss://）。保存后自动粗扫描，仅保留可连通节点参与 P2P 握手。"
+            text = "可批量粘贴多个节点地址（每行或空格/逗号分隔，支持 tcp://、udp://、ws://、wss://）。保存后自动执行连通性预检，仅保留可达节点参与 P2P 握手。"
             textSize = 12f
             setTextColor(Palette.MUTED)
             setPadding(0, 0, 0, dp(10))
@@ -2029,7 +2029,7 @@ class DirectSessionManager(
 
         val (saveBtn, _, _) = makeActionButton(
             R.drawable.ic_p2p_bolt,
-            "保存并粗扫描节点",
+            "保存并探测节点",
             Palette.CLAY,
             0,
             Palette.WHITE,

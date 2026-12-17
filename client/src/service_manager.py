@@ -440,7 +440,7 @@ def install_system_boot_service(cfg: ClientConfig, log: Callable[[str], None]) -
 
     svc_bin = cfg.sunshine_dir() / "tools" / "sunshinesvc.exe"
     if not svc_bin.exists():
-        log(f"[错误] 未找到 Sunshine 服务程序 ({svc_bin})，请先完成一次「一键接入并启动」解压组件。")
+        log(f"[错误] 未找到 Sunshine 服务程序 ({svc_bin})，请先完成一次「一键启动服务」解压组件。")
         return False
 
     log("=== 正在安装并启动 SYSTEM 级开机服务（支持重启未登录/锁屏输入密码与 UAC 远控）===")
@@ -839,7 +839,7 @@ class ManagedSunshine:
         exe = cfg.sunshine_exe()
         sun_dir = cfg.sunshine_dir()
         if not exe.exists():
-            log(f"[错误] 未找到便携版 Sunshine ({exe})，请先点击“一键接入并启动”自动解压。")
+            log(f"[错误] 未找到便携版 Sunshine ({exe})，请先点击“一键启动服务”自动解压。")
             return False
 
         stream_port, web_ui_port = get_sunshine_ports(cfg)
@@ -904,7 +904,7 @@ class ManagedSunshine:
             log(f"便携版 Sunshine 已就绪 (Web 管理 :{web_ui_port} / 串流 :{stream_port})。")
             return True
         log(
-            f"[警告] 等待 Sunshine 端口 :{web_ui_port}/:{stream_port} 超时（可能是显卡编码器探测卡死）。"
+            f"[警告] 等待 Sunshine 端口 :{web_ui_port}/:{stream_port} 超时（可能是显卡编码器初始化阻塞）。"
             "如持续无法就绪，请按 Win + Ctrl + Shift + B 重置显卡驱动或重启电脑。"
         )
         return False
@@ -944,7 +944,7 @@ class ManagedMoonlightWeb:
     def start(self, cfg: ClientConfig, log: Callable[[str], None]) -> bool:
         exe = cfg.moonlight_dir() / "web-server.exe"
         if not exe.exists():
-            log(f"[错误] 未找到 {exe}，请先点击“一键接入并启动”。")
+            log(f"[错误] 未找到 {exe}，请先点击“一键启动服务”。")
             return False
 
         if is_admin() and not getattr(self, "direct", False):
