@@ -76,6 +76,7 @@ def host_code(pub_key):
 
 
 DEFAULT_TICKET_TTL = 7 * 86400
+MAX_BOUND_PHONES = 2
 TICKET_TTL_CHOICES = (
     (600, '10 分钟（最安全）'),
     (3600, '1 小时（较安全）'),
@@ -84,12 +85,91 @@ TICKET_TTL_CHOICES = (
 )
 
 
-def issue(host, role, ttl=DEFAULT_TICKET_TTL):
+def _normalize_phones(peer):
+    if not isinstance(peer, dict):
+        return []
+    phones = peer.get('phones')
+    cleaned = []
+    seen = set()
+    if isinstance(phones, list):
+        for item in phones:
+            if not isinstance(item, dict):
+                continue
+            pub = str(item.get('pub') or '').strip()
+            if not pub or pub in seen:
+                continue
+            seen.add(pub)
+            now_s = int(time.time())
+            cleaned.append({
+                'pub': pub,
+                'label': str(item.get('label') or f'移动端 #{len(cleaned) + 1}').strip()[:40] or f'移动端 #{len(cleaned) + 1}',
+                'bound_at': int(item.get('bound_at') or now_s),
+                'last_seen': int(item.get('last_seen') or item.get('bound_at') or now_s),
+            })
+            if len(cleaned) >= MAX_BOUND_PHONES:
+                break
+    legacy_pub = str(peer.get('pub') or '').strip()
+    if legacy_pub and legacy_pub not in seen and len(cleaned) < MAX_BOUND_PHONES:
+        now_s = int(time.time())
+        cleaned.insert(0, {
+            'pub': legacy_pub,
+            'label': '已绑定移动端 #1' if not cleaned else f'已绑定移动端 #{len(cleaned) + 1}',
+            'bound_at': now_s,
+            'last_seen': now_s,
+        })
+    peer['phones'] = cleaned
+    if cleaned:
+        peer['pub'] = cleaned[0]['pub']
+    else:
+        peer.pop('pub', None)
+    return cleaned
+
+
+def get_phones(host):
+    peer = host.get('phone') if isinstance(host, dict) else None
+    phones = _normalize_phones(peer) if isinstance(peer, dict) else []
+    return [dict(item) for item in phones]
+
+
+def unbind_phone(host, pub=None):
+    peer = host.get('phone') if isinstance(host, dict) else None
+    if not isinstance(peer, dict):
+        return False, 0
+    if pub is None:
+        host.pop('phone', None)
+        return True, 0
+    phones = _normalize_phones(peer)
+    remaining = [dict(p) for p in phones if p['pub'] != pub]
+    if len(remaining) == len(phones):
+        return False, len(phones)
+    peer['phones'] = remaining
+    # Expire open ticket window so the unbound phone cannot silently re-enroll without a new QR
+    peer['expires'] = 0
+    if remaining:
+        peer['pub'] = remaining[0]['pub']
+    else:
+        peer.pop('pub', None)
+    return True, len(remaining)
+
+
+def issue(host, role, ttl=DEFAULT_TICKET_TTL, reset=False):
     if role not in ('phone', 'pc'):
         raise ValueError('role')
     ttl = max(60, int(ttl or DEFAULT_TICKET_TTL))
-    secret = enc(os.urandom(32))
-    host[role] = {'secret': secret, 'expires': time.time() + ttl}
+    secret = None
+    if role == 'phone' and not reset and isinstance(host.get('phone'), dict):
+        phones = _normalize_phones(host['phone'])
+        if len(phones) >= MAX_BOUND_PHONES:
+            raise ValueError('phone bind limit reached')
+        if phones and host['phone'].get('secret'):
+            secret = host['phone']['secret']
+            host['phone']['expires'] = time.time() + ttl
+    if secret is None:
+        secret = enc(os.urandom(32))
+        entry = {'secret': secret, 'expires': time.time() + ttl}
+        if role == 'phone':
+            entry['phones'] = []
+        host[role] = entry
     payload = dict(role=role, secret=secret, host=public(host['key']))
     name = str(host.get('name') or '').strip()[:40]
     if name:
@@ -111,8 +191,11 @@ def import_ticket(ticket):
 
 
 def check_phone(host, code, now):
-    phone = host['phone']
-    if not phone.get('pub'):
+    phone = host.get('phone')
+    if not isinstance(phone, dict):
+        raise PermissionError('phone not enrolled')
+    phones = _normalize_phones(phone)
+    if not phones:
         raise PermissionError('phone not enrolled')
     used = [i for i in phone.get('used', []) if i >= now - 2]
     for i in range(now - 2, now + 3):
@@ -155,11 +238,24 @@ async def accept(reader, writer, host, info, persist):
     req, sig = await receive(reader, secret, 'request')
     if req['nonce'] != nonce or abs(time.time() - req['ts']) > 65:
         raise PermissionError('stale')
-    verify(peer.get('pub', req['pub']), req, sig)
-    if peer.get('pub', req['pub']) != req['pub'] or host[role] is not peer:
-        raise PermissionError('device changed')
-    if not peer.get('pub') and time.time() > peer['expires']:
-        raise PermissionError('expired ticket')
+    req_pub = str(req.get('pub') or '').strip()
+    if role == 'phone':
+        phones = _normalize_phones(peer)
+        known = next((p for p in phones if p['pub'] == req_pub), None)
+        verify(req_pub, req, sig)
+        if host.get(role) is not peer:
+            raise PermissionError('device changed')
+        if known is None:
+            if len(phones) >= MAX_BOUND_PHONES:
+                raise PermissionError('phone bind limit')
+            if time.time() > float(peer.get('expires') or 0):
+                raise PermissionError('expired ticket')
+    else:
+        verify(peer.get('pub', req_pub), req, sig)
+        if peer.get('pub', req_pub) != req_pub or host.get(role) is not peer:
+            raise PermissionError('device changed')
+        if not peer.get('pub') and time.time() > float(peer.get('expires') or 0):
+            raise PermissionError('expired ticket')
     key = session_key(secret, ephemeral, req['dh'], nonce)
     is_bound = bool(peer.get('pub'))
     trust_bound = bool(host.get('trust_bound_pc', True))
@@ -178,15 +274,29 @@ async def accept(reader, writer, host, info, persist):
             approval = False
         else:
             approval = True
+        peer['pub'] = req_pub
     else:
         approval = False
         if not any(secrets.compare_digest(token(secret, i), code)
                    for i in range(int(time.time()) // 30 - 2, int(time.time()) // 30 + 3)):
             raise PermissionError('phone clock')
-    peer['pub'] = req['pub']
+        now_s = int(time.time())
+        dev_name = str((req.get('info') or {}).get('device_name') or '').strip()[:40]
+        if known is not None:
+            known['last_seen'] = now_s
+            if dev_name:
+                known['label'] = dev_name
+        else:
+            phones.append({
+                'pub': req_pub,
+                'label': dev_name or f'移动端 #{len(phones) + 1}',
+                'bound_at': now_s,
+                'last_seen': now_s,
+            })
+        peer['pub'] = phones[0]['pub']
     persist(host)
     await send(writer, enc(key), 'ok', nonce)
-    return key, req['info'], role, approval
+    return key, req['info'], role, approval, req_pub
 
 
 async def connect(reader, writer, profile, info, code=''):

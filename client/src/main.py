@@ -210,7 +210,32 @@ def run_self_test(out_file: str | None = None) -> int:
             raise RuntimeError("DPAPI self-test failed")
         bundled = _d_ov.Offer(_res_path("assets/web_overlay"), probe)
         _d_auth.verify(_d_auth.public(probe), *_json.loads(bundled.signed))
-        emit(f"Direct: DPAPI, Ed25519, signed overlay r{bundled.revision} OK")
+        # Verify Max-2-Phones binding + partial/full unbinding logic
+        host_sim = {"key": probe, "name": "SelfTestHost"}
+        _d_auth.issue(host_sim, "phone", ttl=600)
+        p1, p2, p3 = _d_auth.public(_d_auth.identity()), _d_auth.public(_d_auth.identity()), _d_auth.public(_d_auth.identity())
+        host_sim["phone"]["phones"] = [
+            {"pub": p1, "label": "Phone1", "bound_at": 1, "last_seen": 1},
+            {"pub": p2, "label": "Phone2", "bound_at": 2, "last_seen": 2},
+        ]
+        host_sim["phone"]["pub"] = p1
+        try:
+            _d_auth.issue(host_sim, "phone", ttl=600, reset=False)
+            raise RuntimeError("3rd phone slot should be blocked when 2/2 bound")
+        except ValueError:
+            pass
+        rem_ok, rem_cnt = _d_auth.unbind_phone(host_sim, p1)
+        if not rem_ok or rem_cnt != 1 or [p["pub"] for p in _d_auth.get_phones(host_sim)] != [p2]:
+            raise RuntimeError("Single phone unbind check failed")
+        if float(host_sim["phone"].get("expires") or 0) != 0:
+            raise RuntimeError("Partial unbind should expire open enrollment window")
+        # Re-issue while 1/2 bound must preserve Phone2's binding
+        _d_auth.issue(host_sim, "phone", ttl=600, reset=False)
+        if [p["pub"] for p in _d_auth.get_phones(host_sim)] != [p2]:
+            raise RuntimeError("Re-issuing ticket with 1/2 bound should preserve remaining phone")
+        if _d_auth.unbind_phone(host_sim, None) != (True, 0) or _d_auth.get_phones(host_sim):
+            raise RuntimeError("Full phone revoke check failed")
+        emit(f"Direct: DPAPI, Ed25519, max-{_d_auth.MAX_BOUND_PHONES}-phones unbind, signed overlay r{bundled.revision} OK")
     except Exception as exc:
         emit(f"Direct self-test failed: {exc}")
         if out_file:

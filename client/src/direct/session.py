@@ -59,6 +59,7 @@ class Host:
         self.notify = notify
         self.peer = peer
         self.active = {}
+        self.active_phones = {}
         self.tiers = {}
         self.attempts = 0
         self.discovery = bootstrap.Discovery(profile)
@@ -102,17 +103,56 @@ class Host:
         if tier:
             tier.close()
 
+    def unbind_phone(self, pub=None):
+        removed, remaining = auth.unbind_phone(self.profile, pub)
+        if not removed:
+            return False, remaining
+        self.persist(self.profile)
+        if pub is None:
+            for link in list(self.active_phones.values()):
+                link.close()
+            self.active_phones.clear()
+            self.active.pop('phone', None)
+            self.stop_tier('phone')
+        else:
+            link = self.active_phones.pop(pub, None)
+            if link:
+                if self.active.get('phone') is link:
+                    nxt = next(iter(self.active_phones.values()), None)
+                    if nxt is not None:
+                        self.active['phone'] = nxt
+                    else:
+                        self.active.pop('phone', None)
+                link.close()
+            ticket_open = float((self.profile.get('phone') or {}).get('expires') or 0) > time.time()
+            if remaining == 0 and not ticket_open:
+                self.stop_tier('phone')
+        return True, remaining
+
     async def approve(self):
-        phone = self.active.get('phone')
-        if not phone:
+        candidates = list(self.active_phones.values())
+        if not candidates and self.active.get('phone') is not None:
+            candidates = [self.active['phone']]
+        if not candidates:
             raise PermissionError('phone offline')
         challenge = dict(device=self.profile['pc']['pub'], nonce=secrets.token_hex(24))
-        sig = await gateway.exchange(phone, b'APPROVE ' + auth.canonical(challenge), 128)
-        auth.verify(self.profile['phone']['pub'], challenge, sig)
+        last_exc = None
+        for phone in candidates:
+            if getattr(phone, 'closed', None) and phone.closed.is_set():
+                continue
+            try:
+                sig = await gateway.exchange(phone, b'APPROVE ' + auth.canonical(challenge), 128)
+                peer_pub = getattr(phone, 'peer_pub', None) or self.profile['phone']['pub']
+                auth.verify(peer_pub, challenge, sig)
+                return
+            except Exception as exc:
+                last_exc = exc
+        raise (last_exc if isinstance(last_exc, Exception) else PermissionError('phone offline'))
 
     async def handle(self, reader, writer, wan):
         link = None
         role = None
+        peer_pub = None
         sockets = {}
         self.handlers.add(asyncio.current_task())
         self.attempts += 1
@@ -121,7 +161,7 @@ class Host:
                 return
             sockets, info = await asyncio.to_thread(transport.prepare, wan)
             self._host_identity_info(info)
-            key, remote, role, approval = await asyncio.wait_for(
+            key, remote, role, approval, peer_pub = await asyncio.wait_for(
                 auth.accept(reader, writer, self.profile, info, self.persist), 6)
             writer.close()
             allowed = asyncio.Event()
@@ -131,29 +171,36 @@ class Host:
                 await self.serve(stream)
 
             link = transport.Link(key, True, incoming)
-            link.peer_pub = self.profile[role]['pub']
+            link.peer_pub = peer_pub
             await link.punch(sockets, remote, wan, local_nat=info.get('nat', 0))
-            self.stop_tier(role)
+            if role == 'pc' or len(self.active_phones) + (0 if peer_pub in self.active_phones else 1) >= auth.MAX_BOUND_PHONES:
+                self.stop_tier(role)
             if approval:
                 await asyncio.wait_for(self.approve(), 25)
-            previous = self.active.get(role)
-            if previous:
-                previous.close()
-            self.active[role] = link
+            if role == 'phone':
+                previous = self.active_phones.get(peer_pub)
+                if previous:
+                    previous.close()
+                self.active_phones[peer_pub] = link
+                self.active['phone'] = link
+            else:
+                previous = self.active.get(role)
+                if previous:
+                    previous.close()
+                self.active[role] = link
             r_name = _clean_name(remote.get('host_name'))
             r_ts = int(remote.get('host_name_ts') or 0)
             if r_name and r_ts > int(self.profile.get('name_ts') or 0):
                 await self.apply_name(r_name, r_ts, skip_role=role)
             if self.upgrade and remote.get('revision'):
-                await asyncio.wait_for(self.upgrade(link, self.profile[role]['pub'], remote['revision']), 25)
+                await asyncio.wait_for(self.upgrade(link, peer_pub, remote['revision']), 25)
             await link.bind_media()
             allowed.set()
-            self.notify('手机已直连' if role == 'phone' else '电脑已直连')
+            self.notify(f'手机已直连 ({len(self.active_phones)}/{auth.MAX_BOUND_PHONES})' if role == 'phone' else '电脑已直连')
             self.attempts -= 1
             ota_task = None
             remote_ota_rev = int(remote.get('ota_rev') or 0)
             if self.on_ota and remote_ota_rev > self.ota_rev:
-                peer_pub = self.profile[role]['pub']
                 async def _fetch_peer_ota():
                     try:
                         raw = await asyncio.wait_for(gateway.exchange(link, b'OTA_BUNDLE', 4 << 20), 20)
@@ -174,7 +221,9 @@ class Host:
                 asyncio.IncompleteReadError, TypeError) as exc:
             print(f'[direct-host] handle failed ({type(exc).__name__}): {exc}', flush=True)
             msg = str(exc)
-            if 'phone not enrolled' in msg:
+            if 'phone bind limit' in msg:
+                self.notify(f'绑定受限：最多允许绑定 {auth.MAX_BOUND_PHONES} 台手机，请先解绑旧设备')
+            elif 'phone not enrolled' in msg:
                 self.notify('鉴权失败：请先用手机扫码并完成至少一次配对连接')
             elif 'first binding requires phone code' in msg:
                 self.notify('鉴权失败：首次绑定桌面端必须填写手机 8 位动态验证码')
@@ -192,7 +241,16 @@ class Host:
             writer.close()
             if link:
                 link.close()
-                if self.active.get(role) is link:
+                if role == 'phone':
+                    if peer_pub and self.active_phones.get(peer_pub) is link:
+                        del self.active_phones[peer_pub]
+                    if self.active.get('phone') is link:
+                        nxt = next(iter(self.active_phones.values()), None)
+                        if nxt is not None:
+                            self.active['phone'] = nxt
+                        else:
+                            self.active.pop('phone', None)
+                elif self.active.get(role) is link:
                     del self.active[role]
             else:
                 for sock in sockets.values():
@@ -216,8 +274,17 @@ class Host:
             while True:
                 bucket = 0
                 for role in ('phone', 'pc'):
-                    if not wan or role not in self.profile or role in self.active:
+                    if not wan or role not in self.profile:
                         continue
+                    if role == 'pc':
+                        if 'pc' in self.active:
+                            continue
+                    else:
+                        bound_cnt = len(auth.get_phones(self.profile))
+                        ticket_open = float((self.profile.get('phone') or {}).get('expires') or 0) > time.time() and bound_cnt < auth.MAX_BOUND_PHONES
+                        target_cnt = min(auth.MAX_BOUND_PHONES, bound_cnt + (1 if ticket_open else 0))
+                        if target_cnt == 0 or len(self.active_phones) >= target_cnt:
+                            continue
                     secret = self.profile[role]['secret']
                     existing = self.tiers.get(role)
                     alive = getattr(existing, 'alive', lambda: True)() if existing else False
@@ -242,13 +309,15 @@ class Host:
 async def join(profile, cache, tier, notify, ready, code='', approve=lambda _: False,
                peer=bootstrap.DEFAULT_PEERS, overlay_root=None, on_rename=None, link_cb=None,
                ota_offer=None, ota_rev=0, on_ota=None, validate_ota_files=True, remote_info_cb=None,
-               gateway_cb=None):
+               gateway_cb=None, device_name=''):
     notify('正在发现局域网主机')
     ip = await asyncio.to_thread(bootstrap.discover, profile['secret'])
     wan = not ip
     offer = overlay.Offer(overlay_root, profile['key']) if overlay_root else None
     local_ota_rev = int((ota_offer.revision if ota_offer else ota_rev) or 0)
     sockets, info = await asyncio.to_thread(transport.prepare, wan)
+    if device_name:
+        info['device_name'] = _clean_name(device_name)
     if profile.get('name'):
         info['host_name'] = _clean_name(profile.get('name'))
         info['host_name_ts'] = int(profile.get('name_ts') or 0)

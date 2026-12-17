@@ -25,7 +25,9 @@ APP_STAGE = ONEDIR_DIST / "LumiNoxeClient"
 PAYLOAD_ZIP = BUILD_DIR / "payload.zip"
 DIST_DIR = CLIENT_DIR / "dist"
 PKG_SUNSHINE = CLIENT_DIR / "packages" / "Sunshine-Windows-AMD64-portable.zip"
-PKG_MOONLIGHT = CLIENT_DIR / "packages" / "moonlight-web-v3.0.2-windows.zip"
+sys.path.insert(0, str(CLIENT_DIR))
+from src.installer import find_moonlight_package  # noqa: E402
+_MW_NAME, PKG_MOONLIGHT = find_moonlight_package(CLIENT_DIR / "packages")
 
 
 def run_step(cmd: list[str], label: str) -> None:
@@ -82,7 +84,9 @@ def main() -> int:
     with zipfile.ZipFile(PKG_SUNSHINE, "r") as zf:
         zf.extractall(sun_dir)
     with zipfile.ZipFile(PKG_MOONLIGHT, "r") as zf:
-        zf.extractall(mw_dir)
+        names = [n.replace("\\", "/") for n in zf.namelist()]
+        has_pkg_prefix = any(n == "package/web-server.exe" or n.startswith("package/") for n in names)
+        zf.extractall(mw_dir if has_pkg_prefix else (mw_dir / "package"))
     assert (sun_dir / "sunshine.exe").exists(), "sunshine.exe missing after extract"
     assert (mw_dir / "package" / "web-server.exe").exists(), "web-server.exe missing after extract"
 
@@ -118,25 +122,17 @@ def main() -> int:
         if doc_src.exists():
             shutil.copy2(doc_src, APP_STAGE / doc_name)
 
-    # Pre-embed LumiNoxe modular frontend plugin bundle (schema v2) directly into moonlight-web/package/static
+    # Pre-embed LumiNoxe modular frontend wrapper + plugin bundle directly into moonlight-web/package/static
+    # without mutating any upstream JS/WASM files.
     overlay_src = CLIENT_DIR / "assets" / "web_overlay"
     static_dir = mw_dir / "package" / "static"
     stream_html = static_dir / "stream.html"
     if overlay_src.is_dir() and stream_html.exists():
         from src import __version__ as client_version
-        from src.installer import patch_moonlight_js_checked
         from src.overlay_bundle import seed_overlay_from_assets
 
         rev = seed_overlay_from_assets(static_dir, overlay_src, client_version=client_version)
-        print(f"    Embedded LumiNoxe v{client_version} frontend plugin bundle (r{rev})")
-        for js_name in ("stream.js", "478.js"):
-            jp = static_dir / js_name
-            if not jp.exists():
-                raise RuntimeError(f"Expected upstream JS file missing during build: {jp}")
-            jt = jp.read_text(encoding="utf-8", errors="ignore")
-            patched_jt, _ = patch_moonlight_js_checked(jt, js_name, strict=True)
-            if patched_jt != jt:
-                jp.write_text(patched_jt, encoding="utf-8")
+        print(f"    Embedded LumiNoxe v{client_version} non-invasive wrapper + plugin bundle (r{rev})")
     print(f"    OK ({time.perf_counter() - t0:.1f}s)")
 
     # Step 3: Zip entire pre-extracted app folder into build/payload.zip

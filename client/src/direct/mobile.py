@@ -1,10 +1,12 @@
 """Chaquopy adapter. Android owns storage, QR capture and user consent."""
 import asyncio
+import concurrent.futures
 import json
 import os
 from pathlib import Path
 import shutil
 import threading
+import time
 
 from . import auth, bootstrap, gateway, overlay, session, transport
 
@@ -93,7 +95,7 @@ def code(profile):
 
 
 class Client:
-    def __init__(self, raw, cache, library, ui, peers_json=None):
+    def __init__(self, raw, cache, library, ui, peers_json=None, device_name=''):
         self.loop = asyncio.new_event_loop()
         self._link = None
         self._ready = False
@@ -136,7 +138,8 @@ class Client:
             peer=tuple(peers), overlay_root=host_overlay, on_rename=on_rename,
             link_cb=lambda lnk: setattr(self, '_link', lnk),
             ota_offer=relay_offer, on_ota=self._hub.accept_bundle,
-            validate_ota_files=False, remote_info_cb=on_remote_info))
+            validate_ota_files=False, remote_info_cb=on_remote_info,
+            device_name=str(device_name or '').strip()[:40]))
         threading.Thread(target=self.run, args=(ui,), daemon=True).start()
 
     def push_ota_if_needed(self):
@@ -165,6 +168,31 @@ class Client:
         except RuntimeError:
             pass
 
+    def unbind_self(self, timeout=1.5):
+        lnk = self._link
+        if not lnk or lnk.closed.is_set() or self.loop.is_closed():
+            return False
+        pub = auth.public(self._profile['key'])
+        challenge = dict(pub=pub, ts=int(time.time()))
+        sig = auth.sign(self._profile['key'], challenge)
+        payload = b'UNBIND_SELF ' + auth.canonical([challenge, sig])
+        fut = concurrent.futures.Future()
+
+        async def _send_unbind():
+            try:
+                res = await asyncio.wait_for(gateway.exchange(lnk, payload, 128), max(0.3, float(timeout)))
+                if not fut.done():
+                    fut.set_result(res.strip() == b'OK')
+            except Exception:
+                if not fut.done():
+                    fut.set_result(False)
+
+        try:
+            self.loop.call_soon_threadsafe(lambda: asyncio.create_task(_send_unbind()))
+            return bool(fut.result(timeout=max(0.4, float(timeout) + 0.3)))
+        except Exception:
+            return False
+
     def rename(self, name, ts):
         name = str(name or '').strip()[:40]
         if not name or self.loop.is_closed():
@@ -181,6 +209,31 @@ class Client:
             self.loop.call_soon_threadsafe(lambda: asyncio.create_task(_push()))
         except RuntimeError:
             pass
+
+    def unbind_self(self, timeout=1.5):
+        lnk = self._link
+        if not lnk or lnk.closed.is_set() or self.loop.is_closed():
+            return False
+        pub = auth.public(self._profile['key'])
+        challenge = dict(pub=pub, ts=int(time.time()))
+        sig = auth.sign(self._profile['key'], challenge)
+        payload = b'UNBIND_SELF ' + auth.canonical([challenge, sig])
+        fut = concurrent.futures.Future()
+
+        async def _send_unbind():
+            try:
+                res = await asyncio.wait_for(gateway.exchange(lnk, payload, 128), max(0.3, float(timeout)))
+                if not fut.done():
+                    fut.set_result(res.strip() == b'OK')
+            except Exception:
+                if not fut.done():
+                    fut.set_result(False)
+
+        try:
+            self.loop.call_soon_threadsafe(lambda: asyncio.create_task(_send_unbind()))
+            return bool(fut.result(timeout=max(0.4, float(timeout) + 0.3)))
+        except Exception:
+            return False
 
     def run(self, ui):
         asyncio.set_event_loop(self.loop)

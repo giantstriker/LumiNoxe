@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PKG_DIR = ROOT / "client" / "packages"
 
 SUNSHINE_NAME = "Sunshine-Windows-AMD64-portable.zip"
-MOONLIGHT_NAME = "moonlight-web-v3.0.2-windows.zip"
+MOONLIGHT_LOCAL_NAME = "moonlight-web-local-windows.zip"
+MOONLIGHT_NAME = "moonlight-web-x86_64-pc-windows-gnu.zip"
 
 
 def _headers(accept: str) -> dict[str, str]:
@@ -71,7 +72,7 @@ def _find_moonlight_url() -> str:
     if override:
         return override
     try:
-        rel = _get_json("https://api.github.com/repos/MrCreativ3001/moonlight-web-stream/releases/tags/v3.0.2")
+        rel = _get_json("https://api.github.com/repos/MrCreativ3001/moonlight-web-stream/releases/tags/v3.1.0")
         if isinstance(rel, dict):
             for asset in rel.get("assets") or []:
                 name = str(asset.get("name", ""))
@@ -79,15 +80,18 @@ def _find_moonlight_url() -> str:
                     return str(asset["browser_download_url"])
     except urllib.error.URLError:
         pass
-    return f"https://github.com/MrCreativ3001/moonlight-web-stream/releases/download/v3.0.2/{MOONLIGHT_NAME}"
+    return f"https://github.com/MrCreativ3001/moonlight-web-stream/releases/download/v3.1.0/{MOONLIGHT_NAME}"
 
 
 def main() -> int:
     PKG_DIR.mkdir(parents=True, exist_ok=True)
-    targets = [
-        (PKG_DIR / MOONLIGHT_NAME, _find_moonlight_url, "web-server.exe"),
-        (PKG_DIR / SUNSHINE_NAME, _find_sunshine_url, "sunshine.exe"),
-    ]
+    local_mw = PKG_DIR / MOONLIGHT_LOCAL_NAME
+    targets: list[tuple[Path, object, str]] = []
+    if local_mw.is_file() and local_mw.stat().st_size > 1_000_000:
+        print(f"[build hit] {local_mw.name} ({local_mw.stat().st_size} bytes)")
+    else:
+        targets.append((PKG_DIR / MOONLIGHT_NAME, _find_moonlight_url, "web-server.exe"))
+    targets.append((PKG_DIR / SUNSHINE_NAME, _find_sunshine_url, "sunshine.exe"))
     for dest, url_fn, member in targets:
         if dest.is_file() and dest.stat().st_size > 1_000_000:
             print(f"[cache hit] {dest.name} ({dest.stat().st_size} bytes)")

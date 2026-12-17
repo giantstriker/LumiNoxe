@@ -1,8 +1,17 @@
 {
   "schema": 2,
-  "overlay_rev": 117,
-  "client_version": "",
+  "overlay_rev": 118,
+  "client_version": "1.0.7",
   "modules": [
+    {
+      "id": "mw_wrapper",
+      "file": "mw_wrapper.js",
+      "scope": "all",
+      "core": true,
+      "order": 3,
+      "size": 28623,
+      "sha256": "3507793bda35e3d9bbf80be01c368eeea94e3376312a696de43e475f32219a95"
+    },
     {
       "id": "direct_shim",
       "file": "direct_shim.js",

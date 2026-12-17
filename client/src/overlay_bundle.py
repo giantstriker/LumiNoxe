@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-OVERLAY_REV = 117
+OVERLAY_REV = 118
 PLUGIN_SCHEMA = 2
 
 _SAFE_PLUGIN_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}\.js$")
@@ -19,6 +19,7 @@ _MAX_BUNDLE_BYTES = 3 * 1024 * 1024
 # Default built-in frontend plugins (ordered by <script> load sequence inside HTML <head>).
 # Future plugins only need to be added here / manifest.json — no Python server allowlist changes needed!
 MODULE_SPECS: tuple[dict[str, Any], ...] = (
+    {"id": "mw_wrapper", "file": "mw_wrapper.js", "scope": "all", "core": True, "order": 3},
     {"id": "direct_shim", "file": "direct_shim.js", "scope": "all", "core": True, "order": 5},
     {"id": "plugin_core", "file": "plugin_core.js", "scope": "all", "core": True, "order": 10},
     {"id": "qos_defaults", "file": "qos_defaults.js", "scope": "all", "core": True, "order": 20},

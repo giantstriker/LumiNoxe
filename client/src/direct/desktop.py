@@ -86,7 +86,7 @@ def deploy(cfg, sun_mgr, manager):
         raise SetupError('Sunshine 接口鉴权失败，请核对管理员凭据')
 
 
-async def host(state, user, password, wan, notify, persist=save, on_rename=None, host_cb=None, on_ota=None, endpoint_cb=None):
+async def host(state, user, password, wan, notify, persist=save, on_rename=None, host_cb=None, on_ota=None, endpoint_cb=None, on_unbind=None):
     with socket.socket() as probe:
         probe.bind((transport.LOOP, 0))
         web_port = probe.getsockname()[1]
@@ -124,11 +124,17 @@ async def host(state, user, password, wan, notify, persist=save, on_rename=None,
                         notify('EasyTier 公网节点均不可达，当前仅监听局域网发现...')
                 ota_offer = overlay.OtaOffer(app_base_dir(), _CLIENT_VERSION, state['key'], static_dir=cfg.moonlight_dir() / 'static')
                 session_host = None
+                def handle_unbind_self(peer_pub):
+                    if session_host:
+                        removed, _rem = session_host.unbind_phone(peer_pub)
+                        if removed and on_unbind:
+                            on_unbind(peer_pub)
                 def serve(stream):
                     return gateway.serve(
                         stream, assets, cfg.web_port, bridge_port, bridge._self_guard_secret,
                         on_rename=(lambda n, t: session_host.apply_name(n, t)) if session_host else None,
                         ota_offer=ota_offer, on_ota=on_ota, local_ota_rev=ota_offer.revision,
+                        on_unbind_self=handle_unbind_self,
                     )
                 async def upgrade(link, peer, revision):
                     await overlay.upgrade(link, peer, revision, assets, cfg.moonlight_dir() / 'static',
@@ -327,6 +333,7 @@ class Desktop:
         self.host_restart = False
         self.remote_pending_start = False
         self._qr_popups = {}
+        self._qr_phone_base_count = 0
         self.active_host = None
         self.active_remote_link = None
         self.active_remote_host = None
@@ -651,7 +658,7 @@ class Desktop:
         self.et_scan_btn.grid(row=0, column=1, sticky='ew')
 
         pair_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=12, pady=10)
-        step_title(pair_card, 3, '控制端身份授权与配对', '首次绑定后永久锁定该设备公钥；可在下方开关控制重连时是否免动态码')
+        step_title(pair_card, 3, '控制端身份授权与配对', '移动端最多同时绑定 2 台手机（共享通道可分别单独解绑）；桌面端凭公钥绑定')
         ttl_row = tk.Frame(pair_card, bg=PALETTE['CARD'])
         ttl_row.pack(fill='x', pady=(0, 6))
         tk.Label(ttl_row, text='首次绑定有效期', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 8, 'bold')).pack(side='left')
@@ -686,6 +693,19 @@ class Desktop:
             bg=PALETTE['PAPER'], hover_bg=PALETTE['OAT'], fg=PALETTE['INK'], border=PALETTE['LINE'],
             icon=self._icons['pc_ink'], height=32, radius=9, width=1, font=('Microsoft YaHei UI', 8, 'bold'),
         ).grid(row=0, column=1, sticky='ew')
+        phones_hdr = tk.Frame(pair_card, bg=PALETTE['CARD'])
+        phones_hdr.pack(fill='x', pady=(8, 4))
+        self.phones_hdr_var = tk.StringVar(value=f'已绑定移动端 (0/{auth.MAX_BOUND_PHONES})')
+        tk.Label(phones_hdr, textvariable=self.phones_hdr_var, bg=PALETTE['CARD'], fg=PALETTE['INK'],
+                 font=('Microsoft YaHei UI', 8, 'bold')).pack(side='left')
+        self.revoke_phones_btn = PillButton(
+            phones_hdr, '全部吊销重签', self.revoke_all_phones,
+            bg=PALETTE['RED_BG'], hover_bg=PALETTE['RED_HOVER'], fg=PALETTE['RED'], border=PALETTE['RED_BORDER'],
+            height=22, radius=7, width=88, font=('Microsoft YaHei UI', 8, 'bold'),
+        )
+        self.revoke_phones_btn.pack(side='right')
+        self.phones_list_frame = tk.Frame(pair_card, bg=PALETTE['CARD'])
+        self.phones_list_frame.pack(fill='x')
 
         ctrl_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=12, pady=10)
         tk.Label(ctrl_card, text='步骤 4 · 运行状态与开机重连', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 10, 'bold')).pack(anchor='w')
@@ -1280,12 +1300,14 @@ class Desktop:
             self.header_badge.set_badge('● 服务未启动', PALETTE['OAT'], PALETTE['INK'], PALETTE['LINE'])
             self.pc_badge.set_badge('主机: 未启动', PALETTE['OAT'], PALETTE['MUTED'])
 
-        if 'phone' in self.state and self.state['phone'].get('pub'):
-            self.peer_badge.set_badge('已授权配对', PALETTE['SAGE'], PALETTE['GREEN'])
+        phones = auth.get_phones(self.state)
+        if phones:
+            self.peer_badge.set_badge(f'已绑手机 {len(phones)}/{auth.MAX_BOUND_PHONES}', PALETTE['SAGE'], PALETTE['GREEN'])
         elif 'phone' in self.state:
             self.peer_badge.set_badge('待认证配对', PALETTE['PEACH'], PALETTE['RUST'])
         else:
             self.peer_badge.set_badge('未绑定', PALETTE['OAT'], PALETTE['MUTED'])
+        self._refresh_bound_phones_list(phones)
 
         if self.task is not None:
             self.start_btn.configure_style(
@@ -1353,16 +1375,76 @@ class Desktop:
         self._qr_popups.pop(role, None)
         self._refresh_badges()
 
+    def _refresh_bound_phones_list(self, phones=None):
+        if not hasattr(self, 'phones_list_frame'):
+            return
+        if phones is None:
+            phones = auth.get_phones(self.state)
+        self.phones_hdr_var.set(f'已绑定移动端 ({len(phones)}/{auth.MAX_BOUND_PHONES})')
+        for w in self.phones_list_frame.winfo_children():
+            w.destroy()
+        active_map = getattr(self.active_host, 'active_phones', {}) if self.active_host else {}
+        if not phones:
+            tk.Label(
+                self.phones_list_frame,
+                text=f'暂未绑定移动端，点击上方「移动端配对二维码」可绑定 1~{auth.MAX_BOUND_PHONES} 台手机',
+                bg=PALETTE['PAPER'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8),
+                highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=8, pady=5, anchor='w',
+            ).pack(fill='x')
+            return
+        for entry in phones:
+            pub = entry['pub']
+            label = entry.get('label') or '移动端'
+            online = bool(pub in active_map and not active_map[pub].closed.is_set())
+            row = tk.Frame(self.phones_list_frame, bg=PALETTE['PAPER'], highlightbackground=PALETTE['LINE'],
+                           highlightthickness=1, padx=8, pady=4)
+            row.pack(fill='x', pady=(0, 4))
+            dot_fg = PALETTE['GREEN'] if online else PALETTE['MUTED']
+            dot_txt = '● 在线' if online else '○ 离线'
+            tk.Label(row, text=dot_txt, bg=PALETTE['PAPER'], fg=dot_fg, font=('Microsoft YaHei UI', 8, 'bold')).pack(side='left', padx=(0, 6))
+            tk.Label(row, text=f'{label} · {pub[:8]}', bg=PALETTE['PAPER'], fg=PALETTE['INK'],
+                     font=('Consolas', 8, 'bold')).pack(side='left')
+            PillButton(
+                row, '解绑', lambda p=pub, lb=label: self.unbind_single_phone(p, lb),
+                bg=PALETTE['RED_BG'], hover_bg=PALETTE['RED_HOVER'], fg=PALETTE['RED'], border=PALETTE['RED_BORDER'],
+                height=22, radius=7, width=48, font=('Microsoft YaHei UI', 8, 'bold'),
+            ).pack(side='right')
+
+    def unbind_single_phone(self, pub, label):
+        if not messagebox.askyesno('解绑移动端', f'确认解绑「{label}」({pub[:8]})？\n解绑后将断开该设备直连并释放 1 个名额，其余已绑定设备不受影响。'):
+            return
+        removed = False
+        if self.active_host is not None:
+            removed, _ = self.active_host.unbind_phone(pub)
+        else:
+            removed, _ = auth.unbind_phone(self.state, pub)
+            if removed:
+                save(self.state)
+        self._refresh_badges()
+        if removed:
+            self.status.set(f'已解绑 {label}，移动端名额已释放')
+
+    def revoke_all_phones(self):
+        phones = auth.get_phones(self.state)
+        if not phones and 'phone' not in self.state:
+            messagebox.showinfo('暂无绑定', '当前没有已绑定或待配对的移动端设备。')
+            return
+        if not messagebox.askyesno('全部吊销并重签', '将清空所有已绑定手机（最多 2 台）并重新生成全新配对密钥，确定继续？'):
+            return
+        self.issue('phone', reset=True)
+
     def _on_state_persisted(self, state):
         save(state)
         def check():
             if not self.running:
                 return
             for r in list(self._qr_popups):
-                if state.get(r, {}).get('pub'):
+                if r == 'phone':
+                    if len(auth.get_phones(state)) > self._qr_phone_base_count:
+                        self._close_paired_popup('phone')
+                        self.status.set(f'移动端扫码鉴权成功 ({len(auth.get_phones(state))}/{auth.MAX_BOUND_PHONES})')
+                elif state.get(r, {}).get('pub'):
                     self._close_paired_popup(r)
-                    if r == 'phone':
-                        self.status.set('移动端扫码鉴权成功，已完成配对')
             self._refresh_badges()
         self._ui(check)
 
@@ -1374,20 +1456,30 @@ class Desktop:
         self.state['ticket_ttl'] = self.selected_ticket_ttl()
         save(self.state)
 
-    def issue(self, role):
-        if role in self.state and not messagebox.askyesno('重置设备授权', '重新签发将吊销旧设备的连接授权，是否继续？'):
+    def issue(self, role, reset=False):
+        phones = auth.get_phones(self.state) if role == 'phone' else []
+        if role == 'pc' and role in self.state and not messagebox.askyesno('重置设备授权', '重新签发将吊销旧桌面端的连接授权，是否继续？'):
             return
+        if role == 'phone' and not reset:
+            if len(phones) >= auth.MAX_BOUND_PHONES:
+                if not messagebox.askyesno(
+                    f'移动端绑定已达上限 ({auth.MAX_BOUND_PHONES}/{auth.MAX_BOUND_PHONES})',
+                    f'当前已绑定 {auth.MAX_BOUND_PHONES} 台手机。\n如需替换其中一台，建议先在列表中点击单个「解绑」；若点击「是」，将吊销全部 {auth.MAX_BOUND_PHONES} 台手机并重签二维码。',
+                ):
+                    return
+                reset = True
         old_popup = self._qr_popups.pop(role, None)
         if old_popup is not None and old_popup.winfo_exists():
             old_popup.destroy()
-        if self.task and role == 'phone':
-            # Only restart host when resetting phone slot; for pc slot, Host.run picks up state['pc'] automatically
-            # without dropping active Sunshine or phone links.
+        if self.task and role == 'phone' and reset:
+            # Only restart host when rotating the shared phone channel secret; adding a 2nd phone reuses secret without dropping phone #1.
             self.host_restart = bool(self.user.get().strip() and self.password.get())
             self.stop()
         ttl = self.selected_ticket_ttl()
         self.state['ticket_ttl'] = ttl
-        ticket = auth.issue(self.state, role, ttl=ttl)
+        ticket = auth.issue(self.state, role, ttl=ttl, reset=reset)
+        if role == 'phone':
+            self._qr_phone_base_count = len(auth.get_phones(self.state))
         save(self.state)
         self._refresh_badges()
 
@@ -1412,7 +1504,12 @@ class Desktop:
                 self._qr_popups.pop(role, None)
                 return
             entry_role = self.state.get(role) or {}
-            if entry_role.get('pub') or entry_role.get('expires', 0) <= time.time():
+            paired_done = (
+                len(auth.get_phones(self.state)) > self._qr_phone_base_count
+                if role == 'phone'
+                else bool(entry_role.get('pub'))
+            )
+            if paired_done or float(entry_role.get('expires') or 0) <= time.time():
                 self._close_paired_popup(role)
             else:
                 popup.after(250, expire)
@@ -1568,6 +1665,8 @@ class Desktop:
     async def run_host(self, user, password, wan):
         def on_host_renamed(name, ts):
             self._ui(lambda n=name, t=ts: self.apply_local_rename(n, t, push_peers=False))
+        def on_phone_unbound(_pub):
+            self._ui(lambda: (self._refresh_badges(), self._set_status('一台移动端已主动解绑，绑定名额已释放')))
         def set_active_host(h):
             self.active_host = h
         def set_host_endpoint(ep):
@@ -1588,6 +1687,7 @@ class Desktop:
                         host_cb=set_active_host,
                         on_ota=self._on_ota_available,
                         endpoint_cb=set_host_endpoint,
+                        on_unbind=on_phone_unbound,
                     )
                     break
                 except (SetupError, FileNotFoundError) as exc:

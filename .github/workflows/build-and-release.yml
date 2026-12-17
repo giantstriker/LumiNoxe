@@ -170,8 +170,69 @@ jobs:
           path: dist-apk/*.apk
           retention-days: 30
 
+  build-moonlight-web:
+    needs: [ test ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache compiled upstream moonlight-web (v3.1.0)
+        id: mw-cache
+        uses: actions/cache@v4
+        with:
+          path: client/packages/moonlight-web-local-windows.zip
+          key: mw-local-v3.1.0-win-x64-${{ hashFiles('client/build_moonlight_web.py') }}
+
+      - name: Clone unmodified MrCreativ3001/moonlight-web-stream (v3.1.0)
+        if: steps.mw-cache.outputs.cache-hit != 'true'
+        run: python -B client/build_moonlight_web.py --sync-only --ref v3.1.0 --proxy ""
+
+      - name: Set up Node.js 26
+        if: steps.mw-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Set up Rust toolchain (1.100.0 + wasm32)
+        if: steps.mw-cache.outputs.cache-hit != 'true'
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: '1.100.0'
+          target: wasm32-unknown-unknown
+
+      - name: Install cross & wasm-bindgen-cli
+        if: steps.mw-cache.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff cross
+          cargo install --locked wasm-bindgen-cli@0.2.128
+        env:
+          RUSTFLAGS: "-A semicolon-in-expressions-from-non-local-macros"
+
+      - name: Build & package unmodified moonlight-web-stream (v3.1.0)
+        if: steps.mw-cache.outputs.cache-hit != 'true'
+        run: |
+          (
+            cd client/build/mw-upstream-src
+            npm ci
+            npm run build
+            cross build --locked --release --target x86_64-pc-windows-gnu
+            test -z "$(git status --porcelain)"
+          )
+          PYTHONPATH=. python -B - << 'EOF'
+          from client.build_moonlight_web import BUILD_SRC_DIR, OUT_ZIP, package_build_output
+          package_build_output(BUILD_SRC_DIR, OUT_ZIP, target_triple="x86_64-pc-windows-gnu")
+          EOF
+
+      - name: Upload built moonlight-web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mw-local-win
+          path: client/packages/moonlight-web-local-windows.zip
+          retention-days: 7
+
   build-windows:
-    needs: [ meta, test ]
+    needs: [ meta, test, build-moonlight-web ]
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -191,7 +252,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: client/packages
-          key: win-pkgs-sunshine-2026.1202-mw-3.0.2
+          key: win-pkgs-sunshine-2026.1202-mw-3.1.0
+
+      - name: Download compiled upstream moonlight-web
+        uses: actions/download-artifact@v4
+        with:
+          name: mw-local-win
+          path: client/packages
 
       - name: Fetch missing upstream packages
         env:

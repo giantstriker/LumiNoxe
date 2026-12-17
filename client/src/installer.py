@@ -43,6 +43,20 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 PKG_SUNSHINE = "Sunshine-Windows-AMD64-portable.zip"
 PKG_SUNSHINE_DIRECT = "Sunshine-Foundation-Direct-x64.zip"
 PKG_MOONLIGHT = "moonlight-web-v3.0.2-windows.zip"
+PKG_MOONLIGHT_CANDIDATES: tuple[str, ...] = (
+    "moonlight-web-local-windows.zip",
+    "moonlight-web-x86_64-pc-windows-gnu.zip",
+    PKG_MOONLIGHT,
+)
+
+
+def find_moonlight_package(packages_dir: Path | None = None) -> tuple[str, Path]:
+    base = packages_dir or resource_path("packages")
+    for name in PKG_MOONLIGHT_CANDIDATES:
+        cand = base / name
+        if cand.is_file():
+            return name, cand
+    return PKG_MOONLIGHT, base / PKG_MOONLIGHT
 
 
 def extract_sunshine_archive(zpath: Path, sun_dir: Path) -> None:
@@ -93,17 +107,18 @@ def resource_path(relative: str) -> Path:
 def check_bundled_packages(direct: bool = False) -> dict[str, tuple[bool, Path]]:
     base = app_base_dir()
     sun_pkg = PKG_SUNSHINE_DIRECT if direct else PKG_SUNSHINE
+    mw_name, mw_zip = find_moonlight_package()
     runtime_checks = {
         sun_pkg: base / ".runtime" / "sunshine" / "sunshine.exe",
-        PKG_MOONLIGHT: base / ".runtime" / "moonlight-web" / "package" / "web-server.exe",
+        mw_name: base / ".runtime" / "moonlight-web" / "package" / "web-server.exe",
     }
     res: dict[str, tuple[bool, Path]] = {}
-    for name in (sun_pkg, PKG_MOONLIGHT):
+    for name in (sun_pkg, mw_name):
         rt_exe = runtime_checks[name]
         if rt_exe.exists():
             res[name] = (True, rt_exe)
         else:
-            zp = resource_path(f"packages/{name}")
+            zp = mw_zip if name == mw_name else resource_path(f"packages/{name}")
             if not zp.exists() and name == PKG_SUNSHINE_DIRECT:
                 zp = resource_path(f"packages/{PKG_SUNSHINE}")
             res[name] = (zp.exists(), zp)
@@ -373,13 +388,20 @@ def install_moonlight(
     web_root.mkdir(parents=True, exist_ok=True)
     web_dir = cfg.moonlight_dir()
 
-    zpath = resource_path(f"packages/{PKG_MOONLIGHT}")
+    _mw_name, zpath = find_moonlight_package()
     preinstalled_mw = app_base_dir() / ".runtime" / "moonlight-web"
+    def _extract_moonlight_zip(zip_path: Path) -> None:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            names = [n.replace("\\", "/") for n in zf.namelist()]
+            has_pkg_prefix = any(n == "package/web-server.exe" or n.startswith("package/") for n in names)
+            target_dir = web_root if has_pkg_prefix else web_dir
+            target_dir.mkdir(parents=True, exist_ok=True)
+            zf.extractall(target_dir)
+
     if not (web_dir / "web-server.exe").exists():
         if zpath.exists():
-            log(f"正在解压 moonlight-web 到隐藏运行目录 {web_root} ...")
-            with zipfile.ZipFile(zpath, "r") as zf:
-                zf.extractall(web_root)
+            log(f"正在解压 {_mw_name} 到隐藏运行目录 {web_root} ...")
+            _extract_moonlight_zip(zpath)
         elif (preinstalled_mw / "package" / "web-server.exe").exists() and preinstalled_mw.resolve() != web_root.resolve():
             log(f"正在同步预装版 moonlight-web 到 {web_root} ...")
             shutil.copytree(preinstalled_mw, web_root, dirs_exist_ok=True)
@@ -387,9 +409,8 @@ def install_moonlight(
             log(f"[错误] 缺少内置包或预装运行环境: {web_dir / 'web-server.exe'}")
             return False
     elif extract and zpath.exists():
-        log(f"正在刷新 moonlight-web 到隐藏运行目录 {web_root} ...")
-        with zipfile.ZipFile(zpath, "r") as zf:
-            zf.extractall(web_root)
+        log(f"正在刷新 {_mw_name} 到隐藏运行目录 {web_root} ...")
+        _extract_moonlight_zip(zpath)
     else:
         log(f"检测到同目录预装 moonlight-web ({web_dir})，跳过重复解压。")
 
@@ -460,7 +481,7 @@ def install_moonlight(
 
 
 def _embed_web_overlays(web_dir: Path, log: Callable[[str], None]) -> None:
-    """Install modular LumiNoxe web_overlay bundle (manifest.json + modules) into moonlight-web/static/lp-overlay and patch index.html + stream.html."""
+    """Install modular LumiNoxe web_overlay wrapper + plugins into moonlight-web/static/lp-overlay without mutating upstream JS."""
     from . import __version__
     from .overlay_bundle import seed_overlay_from_assets
 
@@ -471,18 +492,7 @@ def _embed_web_overlays(web_dir: Path, log: Callable[[str], None]) -> None:
         return
     try:
         rev = seed_overlay_from_assets(static_dir, src_dir, client_version=__version__, log=log)
-
-        # Patch & verify upstream moonlight-web v3.0.2 WSS black-screen + Trickle ICE + gamepad auto-type bugs in stream.js & 478.js
-        for js_name in ("stream.js", "478.js"):
-            jp = static_dir / js_name
-            if jp.exists():
-                jt = jp.read_text(encoding="utf-8", errors="ignore")
-                patched_jt, missing = patch_moonlight_js_checked(jt, js_name, strict=False)
-                if missing:
-                    log(f"[警告] {js_name} 补丁未完全命中: {', '.join(missing)}")
-                if patched_jt != jt:
-                    jp.write_text(patched_jt, encoding="utf-8")
-        log(f"已将 LumiNoxe v{__version__} 前端模块包（r{rev}）内嵌到本机 moonlight-web。")
+        log(f"已通过外部封装层注入 LumiNoxe v{__version__} 前端模块包（r{rev}），上游 JS 保持原样未修改。")
     except Exception as exc:
         log(f"[警告] 内嵌前端悬浮控件失败: {exc}")
 

@@ -1355,20 +1355,53 @@ class DirectSessionManager(
         renameInput?.requestFocus()
     }
 
+    private fun finalizeUnbindHost(slot: HostSlot, notifyOffline: Boolean = false) {
+        stopHost(slot, clearRetry = true)
+        if (activeHostId == slot.hostId) {
+            activeHostId = null
+            web.loadUrl("about:blank")
+        }
+        hosts.remove(slot)
+        saveHosts()
+        rebuildHostCards()
+        refreshUi()
+        if (notifyOffline) {
+            Toast.makeText(
+                activity,
+                "已从本机移除 ${slot.label}；由于当前离线，如需释放名额请在电脑端点击「解绑」",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     private fun confirmUnbindHost(slot: HostSlot) {
+        val online = slot.origin.isNotEmpty() && slot.client != null
+        val msg = if (online) {
+            "解绑后将立即通知「${slot.label}」释放本机的 P2P 配对名额（最多 2 台手机），并断开本地连接。"
+        } else {
+            "当前主机离线，本次仅会从本机列表移除。「${slot.label}」端仍会保留占用名额，如需释放名额，建议在电脑在线时解绑或在电脑端手动点击「解绑」。"
+        }
         AlertDialog.Builder(activity)
             .setTitle("解绑 ${slot.label}？")
-            .setMessage("解绑后将断开该主机的 P2P 连接，并从本机列表移除。")
+            .setMessage(msg)
             .setPositiveButton("确认解绑") { _, _ ->
-                stopHost(slot, clearRetry = true)
-                if (activeHostId == slot.hostId) {
-                    activeHostId = null
-                    web.loadUrl("about:blank")
+                if (!online) {
+                    finalizeUnbindHost(slot, notifyOffline = true)
+                    return@setPositiveButton
                 }
-                hosts.remove(slot)
-                saveHosts()
-                rebuildHostCards()
-                refreshUi()
+                val clientRef = slot.client
+                Thread {
+                    val acked = runCatching {
+                        clientRef?.callAttr("unbind_self", 1.5)?.toString()?.equals("True", ignoreCase = true) == true
+                    }.getOrDefault(false)
+                    activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        finalizeUnbindHost(slot, notifyOffline = !acked)
+                        if (acked) {
+                            Toast.makeText(activity, "已通知 ${slot.label} 释放移动端配对名额", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }.start()
             }
             .setNegativeButton("取消", null)
             .show()
@@ -1801,13 +1834,15 @@ class DirectSessionManager(
         val peersToUse = if (probeResults.isNotEmpty()) reachablePeers else configuredPeers
         val peersJson = JSONArray(peersToUse).toString()
         val gen = ++slot.generation
+        val deviceName = (android.os.Build.MODEL ?: "").trim().take(40)
         slot.client = module.callAttr(
             "Client",
             slot.profileJson,
             activity.filesDir.absolutePath + "/web",
             library,
             HostCallbacks(slot.hostId, gen),
-            peersJson
+            peersJson,
+            deviceName
         )
         refreshUi()
     }

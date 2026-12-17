@@ -7,6 +7,7 @@ import mimetypes
 import os
 import re
 import secrets
+import time
 import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -123,7 +124,7 @@ async def pipe(reader, writer, stream):
 
 
 async def serve(stream, assets, web_port, bridge_port, bridge_key="", on_rename=None,
-                ota_offer=None, on_ota=None, local_ota_rev=0):
+                ota_offer=None, on_ota=None, local_ota_rev=0, on_unbind_self=None):
     writer = None
     try:
         line = (await asyncio.wait_for(stream.reader.readline(), 5)).rstrip()
@@ -153,6 +154,18 @@ async def serve(stream, assets, web_port, bridge_port, bridge_key="", on_rename=
                 if asyncio.iscoroutine(res):
                     await res
             await stream.write(b'OK\n')
+        elif line.startswith(b'UNBIND_SELF '):
+            peer_pub = getattr(stream.link, 'peer_pub', None)
+            if not peer_pub or not on_unbind_self:
+                raise PermissionError('unbind unavailable')
+            challenge, sig = json.loads(line[12:].decode())
+            if challenge.get('pub') != peer_pub or abs(time.time() - int(challenge.get('ts') or 0)) > 65:
+                raise PermissionError('stale unbind challenge')
+            verify(peer_pub, challenge, sig)
+            await stream.write(b'OK\n')
+            res = on_unbind_self(peer_pub)
+            if asyncio.iscoroutine(res):
+                await res
         elif line in (b'WEB', b'BRIDGE'):
             port = web_port if line == b'WEB' else bridge_port
             reader, writer = await asyncio.open_connection(LOOP, port)
