@@ -237,7 +237,8 @@ class Host:
 
 async def join(profile, cache, tier, notify, ready, code='', approve=lambda _: False,
                peer=bootstrap.DEFAULT_PEERS, overlay_root=None, on_rename=None, link_cb=None,
-               ota_offer=None, ota_rev=0, on_ota=None, validate_ota_files=True, remote_info_cb=None):
+               ota_offer=None, ota_rev=0, on_ota=None, validate_ota_files=True, remote_info_cb=None,
+               gateway_cb=None):
     notify('正在发现局域网主机')
     ip = await asyncio.to_thread(bootstrap.discover, profile['secret'])
     wan = not ip
@@ -318,6 +319,8 @@ async def join(profile, cache, tier, notify, ready, code='', approve=lambda _: F
         files = await asyncio.wait_for(gateway.sync(link, cache, profile['host'], notify), 90)
         server = gateway.Gateway(link, files, ports)
         url = await server.start()
+        if gateway_cb:
+            gateway_cb(server)
         notify('已建立 P2P 直连')
         ready(url)
         remote_ota_rev = int(remote.get('ota_rev') or 0)
@@ -337,7 +340,11 @@ async def join(profile, cache, tier, notify, ready, code='', approve=lambda _: F
     finally:
         if ota_task:
             ota_task.cancel()
-        if server and hasattr(server, 'server'):
+        if gateway_cb:
+            gateway_cb(None)
+        if server and hasattr(server, 'close'):
+            server.close()
+        elif server and hasattr(server, 'server'):
             server.server.close()
         if link:
             link.close()

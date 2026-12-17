@@ -30,6 +30,7 @@ from PIL import Image, ImageTk
 from .. import __version__ as _CLIENT_VERSION, ota_updater
 from ..config_store import ClientConfig, app_base_dir, dpapi_protect, load_config, save_config
 from ..installer import auto_pair, install_moonlight, install_sunshine, resource_path
+from ..net_traversal import detect_lan_ipv4
 from ..service_manager import (ManagedMoonlightWeb, ManagedSunshine,
                                get_sunshine_ports, is_hkcu_autostart_enabled,
                                register_autostart, relaunch_as_admin,
@@ -85,7 +86,7 @@ def deploy(cfg, sun_mgr, manager):
         raise SetupError('Sunshine 接口鉴权失败，请核对管理员凭据')
 
 
-async def host(state, user, password, wan, notify, persist=save, on_rename=None, host_cb=None, on_ota=None):
+async def host(state, user, password, wan, notify, persist=save, on_rename=None, host_cb=None, on_ota=None, endpoint_cb=None):
     with socket.socket() as probe:
         probe.bind((transport.LOOP, 0))
         web_port = probe.getsockname()[1]
@@ -102,6 +103,9 @@ async def host(state, user, password, wan, notify, persist=save, on_rename=None,
         except asyncio.CancelledError:
             await setup
             raise
+        if endpoint_cb:
+            s_stream, s_web = get_sunshine_ports(cfg)
+            endpoint_cb((detect_lan_ipv4() or transport.LOOP, int(cfg.web_port), s_stream, s_web))
         assets = gateway.Assets(cfg.moonlight_dir() / 'static', state['key'])
         bridge = EmbeddedTunnelClient('', '', '', 'Direct', cfg.web_port,
             get_sunshine_ports(cfg)[1], user, password, base_dir=ROOT)
@@ -144,6 +148,8 @@ async def host(state, user, password, wan, notify, persist=save, on_rename=None,
                 await runner.cleanup()
                 bridge._gyro_bridge.stop()
     finally:
+        if endpoint_cb:
+            endpoint_cb(None)
         await asyncio.to_thread(manager.stop, cfg, lambda _: None)
         await asyncio.to_thread(sun_mgr.stop, cfg, lambda _: None)
 
@@ -324,6 +330,7 @@ class Desktop:
         self.active_host = None
         self.active_remote_link = None
         self.active_remote_host = None
+        self.active_gateway = None
         self.remote_lan_ips = {}
         self.pending_ota_bundle = None
         self.ota_applying = False
@@ -347,6 +354,8 @@ class Desktop:
         self.remote_identity_var = tk.StringVar()
         self.status = tk.StringVar(value='服务未启动 · 就绪')
         self.status_sub = tk.StringVar(value='按步骤顺序完成：服务凭据配置 → 信令节点筛选 → 设备授权配对 → 启动串流服务')
+        self.host_endpoint_var = tk.StringVar(value='本地监听: 服务启动后显示本地与局域网 IP / 端口')
+        self.remote_stream_url_var = tk.StringVar(value='本地入口: 建立 P2P 直连后显示 IP:端口 与 .localhost 别名')
         self.wan = tk.BooleanVar(value=True)
         cfg_cur = load_config()
         self.autostart_var = tk.BooleanVar(value=bool(cfg_cur.register_autostart or is_hkcu_autostart_enabled()))
@@ -673,7 +682,12 @@ class Desktop:
         ctrl_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=12, pady=10)
         tk.Label(ctrl_card, text='步骤 4 · 运行状态与开机重连', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 10, 'bold')).pack(anchor='w')
         tk.Label(ctrl_card, textvariable=self.status, bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 9, 'bold'), wraplength=380, justify='left').pack(anchor='w', pady=(4, 2))
-        tk.Label(ctrl_card, textvariable=self.status_sub, bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8), wraplength=380, justify='left').pack(anchor='w')
+        tk.Label(ctrl_card, textvariable=self.status_sub, bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8), wraplength=380, justify='left').pack(anchor='w', pady=(0, 6))
+        tk.Label(
+            ctrl_card, textvariable=self.host_endpoint_var, bg=PALETTE['PAPER'], fg=PALETTE['INK'],
+            highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=8, pady=5,
+            font=('Consolas', 8), anchor='w', justify='left', wraplength=380,
+        ).pack(fill='x')
 
         bind_responsive_grid(self.mode_host, [self.topo_card], [(cred_card, et_host_card), (pair_card, ctrl_card)], break_w=640)
 
@@ -706,7 +720,30 @@ class Desktop:
         tk.Label(remote_ctrl, textvariable=self.status, bg=PALETTE['CARD'], fg=PALETTE['RUST'],
                  font=('Microsoft YaHei UI', 9, 'bold'), wraplength=380, justify='left').pack(anchor='w', pady=(4, 4))
         tk.Label(remote_ctrl, textvariable=self.status_sub, bg=PALETTE['CARD'], fg=PALETTE['MUTED'],
-                 font=('Microsoft YaHei UI', 8), wraplength=380, justify='left').pack(anchor='w')
+                 font=('Microsoft YaHei UI', 8), wraplength=380, justify='left').pack(anchor='w', pady=(0, 6))
+        tk.Label(
+            remote_ctrl, textvariable=self.remote_stream_url_var, bg=PALETTE['PAPER'], fg=PALETTE['INK'],
+            highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=8, pady=5,
+            font=('Consolas', 8), anchor='w', justify='left', wraplength=380,
+        ).pack(fill='x', pady=(0, 8))
+        rem_act_row = tk.Frame(remote_ctrl, bg=PALETTE['CARD'])
+        rem_act_row.pack(fill='x')
+        rem_act_row.columnconfigure(0, weight=1, uniform='rem_act')
+        rem_act_row.columnconfigure(1, weight=1, uniform='rem_act')
+        self.remote_open_btn = PillButton(
+            rem_act_row, '打开串流界面', self._open_remote_stream_url,
+            bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'], border=None,
+            icon=self._icons['globe_white'], height=32, radius=9, width=1, font=('Microsoft YaHei UI', 8, 'bold'),
+        )
+        self.remote_open_btn.grid(row=0, column=0, sticky='ew', padx=(0, 6))
+        self.remote_open_btn.set_enabled(False)
+        self.remote_copy_btn = PillButton(
+            rem_act_row, '复制串流地址', self._copy_remote_stream_url,
+            bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons['copy_ink'], height=32, radius=9, width=1, font=('Microsoft YaHei UI', 8, 'bold'),
+        )
+        self.remote_copy_btn.grid(row=0, column=1, sticky='ew')
+        self.remote_copy_btn.set_enabled(False)
 
         bind_responsive_grid(self.mode_remote, [self.remote_hosts_card], [(remote_cred, remote_ctrl)], break_w=640)
 
@@ -1511,6 +1548,14 @@ class Desktop:
             self._ui(lambda n=name, t=ts: self.apply_local_rename(n, t, push_peers=False))
         def set_active_host(h):
             self.active_host = h
+        def set_host_endpoint(ep):
+            def apply():
+                if ep:
+                    lan_ip, w_port, s_stream, s_web = ep
+                    self.host_endpoint_var.set(f'本地网关: 127.0.0.1:{w_port}  ·  局域网: {lan_ip}  ·  Sunshine: :{s_web}/:{s_stream}')
+                else:
+                    self.host_endpoint_var.set('本地监听: 服务已停止（启动后显示本地与局域网 IP / 端口）')
+            self._ui(apply)
         try:
             while self.running and self.host_wanted:
                 try:
@@ -1520,6 +1565,7 @@ class Desktop:
                         on_rename=on_host_renamed,
                         host_cb=set_active_host,
                         on_ota=self._on_ota_available,
+                        endpoint_cb=set_host_endpoint,
                     )
                     break
                 except (SetupError, FileNotFoundError) as exc:
@@ -1633,6 +1679,39 @@ class Desktop:
             height=36, radius=10, font=('Segoe UI', 9, 'bold'),
         ).pack(side='left', fill='x', expand=True)
 
+    def _set_active_gateway(self, gw):
+        def apply():
+            self.active_gateway = gw
+            if gw is not None:
+                self.remote_stream_url_var.set(f'串流地址: http://{gw.origin}  (域名别名 http://{gw.alias_origin})')
+                if hasattr(self, 'remote_open_btn'):
+                    self.remote_open_btn.set_enabled(True)
+                if hasattr(self, 'remote_copy_btn'):
+                    self.remote_copy_btn.set_enabled(True)
+            else:
+                self.remote_stream_url_var.set('本地入口: 建立 P2P 直连后显示 IP:端口 与 .localhost 别名')
+                if hasattr(self, 'remote_open_btn'):
+                    self.remote_open_btn.set_enabled(False)
+                if hasattr(self, 'remote_copy_btn'):
+                    self.remote_copy_btn.set_enabled(False)
+        self._ui(apply)
+
+    def _open_remote_stream_url(self):
+        gw = self.active_gateway
+        if gw is None:
+            return
+        open_chromium_client(gw.issue_open_url(), notify=self._set_status)
+
+    def _copy_remote_stream_url(self):
+        gw = self.active_gateway
+        if gw is None:
+            return
+        url = gw.issue_open_url()
+        with _suppress_tk():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(url)
+        self.status.set(f'已复制本地串流地址 (http://{gw.origin})')
+
     def start_remote(self):
         raw_ticket = self.ticket.get().strip().strip('"\'')
         if raw_ticket:
@@ -1712,8 +1791,10 @@ class Desktop:
                     on_ready, code, peer=tuple(reachable), overlay_root=resource_path('assets/web_overlay'),
                     on_rename=on_rem_renamed, link_cb=on_link,
                     ota_offer=ota_offer, ota_rev=ota_offer.revision, on_ota=self._on_ota_available,
+                    gateway_cb=self._set_active_gateway,
                 )
             finally:
+                self._set_active_gateway(None)
                 self.active_remote_link = None
                 self.active_remote_host = None
                 self._ui(self._refresh_remote_hosts)

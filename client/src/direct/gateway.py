@@ -170,17 +170,50 @@ async def serve(stream, assets, web_port, bridge_port, bridge_key="", on_rename=
 
 
 class Gateway:
+    PREFERRED_PORTS = (18090, 18091, 18092, 18093, 18094, 0)
+
     def __init__(self, link, files, ports):
         self.link = link
         self.files = files
         self.script = b'<script>window.__LNX_DIRECT_PORTS__=' + canonical(ports) + b'</script>'
         self.ticket = secrets.token_urlsafe(32)
         self.cookie = 'lnx_' + secrets.token_hex(6) + '=' + secrets.token_hex(32)
+        self.port = 0
+        self.origin = ''
+        self.alias_origin = ''
+        self.base_url = ''
+        self._allowed_hosts = set()
+        self._allowed_origins = set()
 
     async def start(self):
-        self.server = await asyncio.start_server(self.handle, LOOP, 0)
-        self.origin = '%s:%d' % self.server.sockets[0].getsockname()[:2]
-        return 'http://' + self.origin + '/open/' + self.ticket
+        self.server = None
+        for cand_port in self.PREFERRED_PORTS:
+            try:
+                self.server = await asyncio.start_server(self.handle, LOOP, cand_port)
+                break
+            except OSError:
+                if cand_port == 0:
+                    raise
+        self.server_v6 = None
+        self.port = int(self.server.sockets[0].getsockname()[1])
+        self.origin = f'{LOOP}:{self.port}'
+        self.alias_origin = f'direct.luminoxe.localhost:{self.port}'
+        self.base_url = f'http://{self.origin}'
+        self._allowed_hosts = {self.origin, f'localhost:{self.port}', self.alias_origin}
+        self._allowed_origins = {f'http://{h}' for h in self._allowed_hosts}
+        with contextlib.suppress(OSError):
+            self.server_v6 = await asyncio.start_server(self.handle, '::1', self.port)
+        return self.issue_open_url()
+
+    def close(self):
+        for srv in (getattr(self, 'server', None), getattr(self, 'server_v6', None)):
+            if srv is not None:
+                srv.close()
+
+    def issue_open_url(self, host=None):
+        self.ticket = secrets.token_urlsafe(32)
+        target_host = host or self.origin
+        return f'http://{target_host}/open/{self.ticket}'
 
     async def handle(self, reader, writer):
         stream = None
@@ -193,9 +226,13 @@ class Gateway:
             for row in rows:
                 k, value = row.split(':', 1)
                 headers[k.lower()] = value.strip()
-            if (headers.get('host') != self.origin or self.link.closed.is_set()
-                    or headers.get('origin', 'http://' + self.origin) != 'http://' + self.origin
-                    or headers.get('sec-fetch-site', 'none') not in ('none', 'same-origin')):
+            req_host = headers.get('host', '')
+            if req_host not in self._allowed_hosts or self.link.closed.is_set():
+                raise PermissionError()
+            req_origin = headers.get('origin')
+            if req_origin is not None and req_origin not in self._allowed_origins:
+                raise PermissionError()
+            if headers.get('sec-fetch-site', 'none') not in ('none', 'same-origin'):
                 raise PermissionError()
             if self.ticket and path == '/open/' + self.ticket:
                 self.ticket = None

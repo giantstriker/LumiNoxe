@@ -22,6 +22,7 @@ from . import __version__
 from .config_store import ClientConfig, app_base_dir, config_file_path, evaluate_password_strength, load_config, save_config
 from .i18n import LANG_META, SUPPORTED_LANGS, active_lang, tr
 from .installer import auto_pair, check_bundled_packages, full_connect_and_deploy, resource_path
+from .net_traversal import detect_lan_ipv4
 from .service_manager import (
     ManagedMoonlightWeb,
     ManagedSunshine,
@@ -2206,11 +2207,13 @@ class LumiNoxeClientApp(tk.Tk):
     def _refresh_assigned_banner(self) -> None:
         b = self._cfg.assigned
         sun_stream, sun_web = get_sunshine_ports(self._cfg)
+        lan_ip = detect_lan_ipv4() or "127.0.0.1"
         if b.node_id:
             self._banner_lbl.configure(
                 text=self._t(
                     "banner_connected",
                     nid=b.node_id,
+                    lan_ip=lan_ip,
                     port=self._cfg.web_port,
                     url=self._cfg.remote_web_url() or "-",
                     sun_web=sun_web,
@@ -2220,7 +2223,13 @@ class LumiNoxeClientApp(tk.Tk):
             self._btn_open_remote.configure(state="normal")
         else:
             self._banner_lbl.configure(
-                text=self._t("banner_disconnected", sun_web=sun_web, sun_stream=sun_stream)
+                text=self._t(
+                    "banner_disconnected",
+                    lan_ip=lan_ip,
+                    port=self._cfg.web_port,
+                    sun_web=sun_web,
+                    sun_stream=sun_stream,
+                )
             )
             self._btn_open_remote.configure(state="disabled")
 
