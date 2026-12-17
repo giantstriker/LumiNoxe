@@ -5,7 +5,10 @@ import os
 import shutil
 import subprocess
 import sys
-import winreg
+try:
+    import winreg
+except ImportError:
+    winreg = None  # type: ignore[assignment]
 from pathlib import Path
 
 from .config_store import ClientConfig, app_base_dir, config_file_path, load_config

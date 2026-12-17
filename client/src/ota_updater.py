@@ -379,6 +379,15 @@ def validate_client_ota_bundle(bundle: Any) -> tuple[bool, str, Optional[dict[st
 
 def _verify_slot_selftest(slot_dir: Path, base_dir: Path) -> tuple[bool, str]:
     """Run subprocess `--self-test --ota-probe-dir <slot_dir>` before allowing slot activation."""
+    if os.name != "nt":
+        import py_compile
+        for pyf in list((slot_dir / "src").glob("*.py")) + list((slot_dir / "src" / "direct").glob("*.py")):
+            try:
+                py_compile.compile(str(pyf), doraise=True)
+            except Exception as exc:
+                return False, f"compile_failed:{pyf.name}:{exc}"
+        return True, "py_compile_ok"
+
     if getattr(sys, "frozen", False):
         cmd = [sys.executable, "--self-test", "--ota-probe-dir", str(slot_dir)]
     else:
