@@ -31,14 +31,15 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 OTA_SCHEMA = 1
-OTA_PATCH_REV = 33
+OTA_PATCH_REV = 34
+BUILD_DATE = "2026.12.17"
 
 _MAX_BUNDLE_B64_BYTES = 2 * 1024 * 1024  # 2 MB compressed ceiling (typical ~150 KB)
 _MAX_SINGLE_FILE_BYTES = 512 * 1024
-_MAX_FILES = 64
+_MAX_FILES = 96
 
 _ALLOWED_PATH_RE = re.compile(
-    r"^(?:src/[a-z_][a-z0-9_]{0,47}\.py|assets/web_overlay/[a-z0-9][a-z0-9_-]{0,47}\.(?:js|json))$"
+    r"^(?:src/(?:direct/)?[a-z_][a-z0-9_]{0,47}\.py|assets/web_overlay/[a-z0-9][a-z0-9_-]{0,47}\.(?:js|json))$"
 )
 
 
@@ -233,14 +234,52 @@ def export_client_ota_bundle(
         raw = py_file.read_bytes()
         if len(raw) > _MAX_SINGLE_FILE_BYTES:
             continue
-        txt = raw.decode("utf-8")
+        txt = raw.decode("utf-8").replace("\r\n", "\n")
+        norm = txt.encode("utf-8")
         files_map[rel] = txt
-        manifest_files.append({"path": rel, "size": len(raw), "sha256": _sha256_bytes(raw)})
+        manifest_files.append({"path": rel, "size": len(norm), "sha256": _sha256_bytes(norm)})
 
-    # Prefer live static lp-overlay if it is newer/present, else bundled assets/web_overlay
+    direct_src_dir = src_dir / "direct"
+    if direct_src_dir.is_dir():
+        for py_file in sorted(direct_src_dir.glob("*.py")):
+            rel = f"src/direct/{py_file.name}"
+            if not _ALLOWED_PATH_RE.match(rel):
+                continue
+            raw = py_file.read_bytes()
+            if len(raw) > _MAX_SINGLE_FILE_BYTES:
+                continue
+            txt = raw.decode("utf-8").replace("\r\n", "\n")
+            norm = txt.encode("utf-8")
+            files_map[rel] = txt
+            manifest_files.append({"path": rel, "size": len(norm), "sha256": _sha256_bytes(norm)})
+
+    def _is_valid_lf_overlay_dir(cand: Path) -> bool:
+        mf_path = cand / "manifest.json"
+        if not mf_path.is_file():
+            return False
+        try:
+            mf = json.loads(mf_path.read_bytes())
+            mods = mf.get("modules")
+            if not isinstance(mods, list) or not mods:
+                return False
+            for spec in mods:
+                fname = str(spec.get("file") or "")
+                fsha = str(spec.get("sha256") or "")
+                fp = cand / fname
+                if not fname or not fp.is_file():
+                    return False
+                if _sha256_bytes(fp.read_bytes().replace(b"\r", b"")) != fsha:
+                    return False
+            return True
+        except Exception:
+            return False
+
+    # Prefer live static lp-overlay if valid LF-normalized hashes match, else bundled assets/web_overlay
     ov_source = ov_dir
-    if static_dir is not None and (static_dir / "lp-overlay" / "manifest.json").is_file():
-        ov_source = static_dir / "lp-overlay"
+    if static_dir is not None:
+        live_ov = static_dir / "lp-overlay"
+        if _is_valid_lf_overlay_dir(live_ov):
+            ov_source = live_ov
     if ov_source is not None and ov_source.is_dir():
         for ov_file in sorted(ov_source.iterdir()):
             if not ov_file.is_file():
@@ -251,8 +290,10 @@ def export_client_ota_bundle(
             raw = ov_file.read_bytes()
             if len(raw) > _MAX_SINGLE_FILE_BYTES:
                 continue
-            files_map[rel] = raw.decode("utf-8")
-            manifest_files.append({"path": rel, "size": len(raw), "sha256": _sha256_bytes(raw)})
+            txt = raw.decode("utf-8").replace("\r", "")
+            norm = txt.encode("utf-8")
+            files_map[rel] = txt
+            manifest_files.append({"path": rel, "size": len(norm), "sha256": _sha256_bytes(norm)})
 
     if not any(m["path"] == "src/__init__.py" for m in manifest_files):
         return None
@@ -347,7 +388,7 @@ def _verify_slot_selftest(slot_dir: Path, base_dir: Path) -> tuple[bool, str]:
         if not run_py.is_file():
             # Fallback compile check when running inside unit test temp dir without run.py
             import py_compile
-            for pyf in (slot_dir / "src").glob("*.py"):
+            for pyf in list((slot_dir / "src").glob("*.py")) + list((slot_dir / "src" / "direct").glob("*.py")):
                 try:
                     py_compile.compile(str(pyf), doraise=True)
                 except Exception as exc:
@@ -410,7 +451,7 @@ def stage_and_activate_ota_bundle(
         for rel, content in files_map.items():
             dest = staging_dir / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(content, encoding="utf-8")
+            dest.write_bytes(content.encode("utf-8"))
         _atomic_write_json(
             staging_dir / "ota_meta.json",
             {
@@ -477,7 +518,12 @@ def stage_and_activate_ota_bundle(
     return True, "staged", incoming_rev
 
 
-def restart_client_preserving_elevation(base_dir: Path, log: Optional[Callable[[str], None]] = None) -> None:
+def restart_client_preserving_elevation(
+    base_dir: Path,
+    log: Optional[Callable[[str], None]] = None,
+    direct: bool = False,
+    extra_args: Optional[list[str]] = None,
+) -> None:
     """Seamlessly respawn LumiNoxeClient with the newly staged OTA slot without stopping SunshineService.
 
     Preserves the current process token (Admin stays Admin; SYSTEM boot daemon respawns as SYSTEM).
@@ -489,8 +535,12 @@ def restart_client_preserving_elevation(base_dir: Path, log: Optional[Callable[[
         # LumiNoxeBootService / scheduled task daemon: spawn a fresh detached daemon copy & exit
         cmd = [sys.executable] + [a for a in sys.argv[1:] if a != "--ota-restarted"] + ["--ota-restarted"]
     elif getattr(sys, "frozen", False):
-        keep_args = [a for a in sys.argv[1:] if a not in ("--ota-restarted", "--self-test", "--background")]
-        cmd = [sys.executable] + keep_args + ["--background", "--ota-restarted"]
+        drop = ("--ota-restarted", "--self-test", "--background", "--ota-reconnect-host", "--ota-reconnect-remote")
+        keep_args = [a for a in sys.argv[1:] if a not in drop]
+        if direct:
+            cmd = [sys.executable] + keep_args + list(extra_args or []) + ["--ota-restarted"]
+        else:
+            cmd = [sys.executable] + keep_args + ["--background"] + list(extra_args or []) + ["--ota-restarted"]
     else:
         return  # Do not kill dev/test processes during unit tests
 

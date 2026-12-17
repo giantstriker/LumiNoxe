@@ -19,6 +19,7 @@ _MAX_BUNDLE_BYTES = 3 * 1024 * 1024
 # Default built-in frontend plugins (ordered by <script> load sequence inside HTML <head>).
 # Future plugins only need to be added here / manifest.json — no Python server allowlist changes needed!
 MODULE_SPECS: tuple[dict[str, Any], ...] = (
+    {"id": "direct_shim", "file": "direct_shim.js", "scope": "all", "core": True, "order": 5},
     {"id": "plugin_core", "file": "plugin_core.js", "scope": "all", "core": True, "order": 10},
     {"id": "qos_defaults", "file": "qos_defaults.js", "scope": "all", "core": True, "order": 20},
     {"id": "sunshine_sync", "file": "sunshine_sync.js", "scope": "index", "core": False, "order": 30},
@@ -353,7 +354,7 @@ def seed_overlay_from_assets(
     for spec in MODULE_SPECS:
         src = assets_dir / spec["file"]
         if src.is_file():
-            files[spec["file"]] = src.read_bytes().decode("utf-8")
+            files[spec["file"]] = src.read_bytes().replace(b"\r", b"").decode("utf-8")
     mf = build_manifest_dict(assets_dir, overlay_rev=bundled_rev, client_version=client_version)
     bundle = dict(mf)
     bundle["files"] = files

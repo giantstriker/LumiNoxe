@@ -1,17 +1,22 @@
 package com.luminoxe.mobile
 
+import com.luminoxe.mobile.direct.DirectSessionManager
+import com.luminoxe.mobile.security.SecureVault
 import com.luminoxe.mobile.ui.WarmPalette
 import com.luminoxe.mobile.ui.WarmUiKit
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -39,15 +44,20 @@ class MainActivity : Activity() {
         private const val PREFS_NAME = "luminoxe_mobile_prefs"
         private const val KEY_URL = "server_url"
         private const val KEY_ORIENT_PREF = "orient_pref" // "auto" | "landscape" | "portrait"
+        private const val KEY_APP_MODE = "app_mode"       // "hub" | "direct"
     }
 
     private lateinit var rootContainer: FrameLayout
+    private lateinit var shell: LinearLayout
     private lateinit var webView: WebView
     private lateinit var gyroManager: ControllerGyroManager
     private lateinit var p2pHelper: MobileP2PHelper
     private lateinit var bottomTabBar: LinearLayout
     private lateinit var paintBottomTabs: (String) -> Unit
     private lateinit var settingsHandle: WarmUiKit.SettingsPageHandle
+    private lateinit var streamBackPill: LinearLayout
+    private var directSession: DirectSessionManager? = null
+    private var appMode: String = BuildConfig.DEFAULT_APP_MODE
     private var inStreamReturnBtn: LinearLayout? = null
     private var currentTabKey = "overview"
     private var pendingPortalTab: String? = null
@@ -55,6 +65,85 @@ class MainActivity : Activity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var streamLandscapeActive = false
     private var orientPref = "auto"
+
+    private fun isDirectMode(): Boolean = BuildConfig.ENABLE_DIRECT && (!BuildConfig.ENABLE_HUB || appMode == "direct")
+
+    private fun modeConfigOrNull(): WarmUiKit.ModeConfig? {
+        if (!BuildConfig.ENABLE_HUB || !BuildConfig.ENABLE_DIRECT) return null
+        return WarmUiKit.ModeConfig(
+            getActiveMode = { appMode },
+            onSelectMode = { next -> switchAppMode(next) }
+        )
+    }
+
+    private fun getOrCreateDirect(): DirectSessionManager {
+        directSession?.let { return it }
+        return DirectSessionManager(
+            activity = this,
+            rootContainer = rootContainer,
+            web = webView,
+            hostHooks = DirectSessionManager.HostHooks(
+                getOrientPref = { orientPref },
+                setOrientPref = { next ->
+                    orientPref = next
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putString(KEY_ORIENT_PREF, orientPref).apply()
+                    applyOrientationPolicy()
+                    applyImmersiveFullscreen()
+                },
+                modeConfig = modeConfigOrNull(),
+                gyroProvider = WarmUiKit.GyroProvider(
+                    getStatusJson = { gyroManager.getStatusJson() },
+                    onRescan = { gyroManager.start() }
+                ),
+                onPanelVisibility = { visible ->
+                    if (isDirectMode()) {
+                        streamBackPill.visibility = if (visible) View.GONE else View.VISIBLE
+                        if (!visible) streamBackPill.bringToFront()
+                    } else {
+                        streamBackPill.visibility = View.GONE
+                    }
+                },
+                onExitApp = {
+                    directSession?.stop()
+                    finish()
+                }
+            )
+        ).also { directSession = it }
+    }
+
+    private fun switchAppMode(nextRaw: String) {
+        if (!BuildConfig.ENABLE_HUB || !BuildConfig.ENABLE_DIRECT) return
+        val next = if (nextRaw == "direct") "direct" else "hub"
+        if (next == appMode) return
+        appMode = next
+        SecureVault.putString(getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), KEY_APP_MODE, appMode)
+        applyActiveAppMode()
+    }
+
+    private fun applyActiveAppMode() {
+        setStreamLandscape(false)
+        if (isDirectMode()) {
+            p2pHelper.destroy()
+            settingsHandle.rootView.visibility = View.GONE
+            bottomTabBar.visibility = View.GONE
+            streamBackPill.visibility = View.GONE
+            webView.loadUrl("about:blank")
+            getOrCreateDirect().start()
+        } else {
+            directSession?.stop()
+            directSession?.detachPanel()
+            streamBackPill.visibility = View.GONE
+            val savedUrl = getSavedUrl()
+            bottomTabBar.visibility = View.VISIBLE
+            if (savedUrl.isBlank()) {
+                switchTab("settings")
+            } else {
+                switchTab("overview")
+                webView.loadUrl(savedUrl)
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,13 +155,19 @@ class MainActivity : Activity() {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
 
-        orientPref = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_ORIENT_PREF, "auto") ?: "auto"
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        orientPref = prefs.getString(KEY_ORIENT_PREF, "auto") ?: "auto"
+        appMode = if (!BuildConfig.ENABLE_HUB) {
+            "direct"
+        } else {
+            val savedMode = SecureVault.getString(prefs, KEY_APP_MODE, BuildConfig.DEFAULT_APP_MODE)
+            if (savedMode == "direct" && BuildConfig.ENABLE_DIRECT) "direct" else "hub"
+        }
 
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
-        val shell = LinearLayout(this).apply {
+        shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -134,6 +229,7 @@ class MainActivity : Activity() {
             WarmUiKit.SettingsConfig(
                 title = "设置与诊断",
                 subtitle = "LumiNoxe Mobile · 控制端与本地诊断",
+                modeConfig = modeConfigOrNull(),
                 getOrientPref = { orientPref },
                 onSetOrientPref = { next ->
                     orientPref = next
@@ -250,22 +346,68 @@ class MainActivity : Activity() {
         bottomTabBar = bar
         paintBottomTabs = painter
 
+        // Discreet floating pill visible ONLY while streaming inside Direct mode to jump back to Direct 3-tab console
+        streamBackPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                cornerRadius = dp(99).toFloat()
+                setColor(Color.argb(215, 255, 254, 250))
+                setStroke(dp(1).coerceAtLeast(1), Color.argb(220, 229, 227, 219))
+            }
+            setPadding(dp(10), dp(6), dp(12), dp(6))
+            elevation = dp(3).toFloat()
+            addView(android.widget.ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_sunshine_sun)
+                layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply { rightMargin = dp(5) }
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "控制台"
+                textSize = 11.5f
+                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                setTextColor(WarmPalette.INK)
+            })
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(10)
+                rightMargin = dp(10)
+            }
+            setOnClickListener { directSession?.show() }
+        }
+
         shell.addView(contentSlot)
         shell.addView(bottomTabBar)
         rootContainer.addView(shell)
+        rootContainer.addView(streamBackPill)
         setContentView(rootContainer)
 
         applyOrientationPolicy()
         applyImmersiveFullscreen()
         configureWebView()
 
-        val savedUrl = getSavedUrl()
-        if (savedUrl.isBlank()) {
-            switchTab("settings")
+        if (isDirectMode()) {
+            applyActiveAppMode()
         } else {
-            switchTab("overview")
-            webView.loadUrl(savedUrl)
+            val savedUrl = getSavedUrl()
+            if (savedUrl.isBlank()) {
+                switchTab("settings")
+            } else {
+                switchTab("overview")
+                webView.loadUrl(savedUrl)
+            }
         }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (directSession?.result(requestCode, resultCode, data) == true) return
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     private fun switchTab(key: String) {
@@ -314,7 +456,10 @@ class MainActivity : Activity() {
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                return false // Keep all navigation inside Chromium WebView
+                if (isDirectMode()) {
+                    return !(directSession?.allows(request?.url.toString()) ?: false)
+                }
+                return false // Keep all Hub navigation inside Chromium WebView
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -322,7 +467,7 @@ class MainActivity : Activity() {
                 injectOrientationAndFullscreenShim(view)
                 if (!url.isNullOrEmpty()) {
                     val ck = try { CookieManager.getInstance().getCookie(url) ?: "" } catch (_: Throwable) { "" }
-                    if (ck.contains("lp_portal_session=")) {
+                    if (!isDirectMode() && ck.contains("lp_portal_session=")) {
                         p2pHelper.connectOrUpdate(url, ck)
                     }
                     val curHid = p2pHelper.helperNodeId
@@ -336,10 +481,12 @@ class MainActivity : Activity() {
                     setStreamLandscape(true)
                 } else {
                     setStreamLandscape(false)
-                    val tabToApply = pendingPortalTab ?: if (currentTabKey != "settings") currentTabKey else null
-                    pendingPortalTab = null
-                    if (tabToApply != null) {
-                        view?.evaluateJavascript("window.__LP_SET_PORTAL_TAB__&&window.__LP_SET_PORTAL_TAB__(${JSONObject.quote(tabToApply)})", null)
+                    if (!isDirectMode()) {
+                        val tabToApply = pendingPortalTab ?: if (currentTabKey != "settings") currentTabKey else null
+                        pendingPortalTab = null
+                        if (tabToApply != null) {
+                            view?.evaluateJavascript("window.__LP_SET_PORTAL_TAB__&&window.__LP_SET_PORTAL_TAB__(${JSONObject.quote(tabToApply)})", null)
+                        }
                     }
                 }
             }
@@ -351,10 +498,12 @@ class MainActivity : Activity() {
                     setStreamLandscape(true)
                 } else {
                     setStreamLandscape(false)
-                    val tabToApply = pendingPortalTab ?: if (currentTabKey != "settings") currentTabKey else null
-                    pendingPortalTab = null
-                    if (tabToApply != null) {
-                        view?.evaluateJavascript("window.__LP_SET_PORTAL_TAB__&&window.__LP_SET_PORTAL_TAB__(${JSONObject.quote(tabToApply)})", null)
+                    if (!isDirectMode()) {
+                        val tabToApply = pendingPortalTab ?: if (currentTabKey != "settings") currentTabKey else null
+                        pendingPortalTab = null
+                        if (tabToApply != null) {
+                            view?.evaluateJavascript("window.__LP_SET_PORTAL_TAB__&&window.__LP_SET_PORTAL_TAB__(${JSONObject.quote(tabToApply)})", null)
+                        }
                     }
                 }
             }
@@ -513,7 +662,7 @@ class MainActivity : Activity() {
     private fun setStreamLandscape(active: Boolean) {
         streamLandscapeActive = active
         if (::bottomTabBar.isInitialized) {
-            bottomTabBar.visibility = if (active || customFullscreenView != null) View.GONE else View.VISIBLE
+            bottomTabBar.visibility = if (isDirectMode() || active || customFullscreenView != null) View.GONE else View.VISIBLE
         }
         if (::settingsHandle.isInitialized && active) {
             settingsHandle.rootView.visibility = View.GONE
@@ -573,7 +722,13 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun openSettings() {
-            runOnUiThread { switchTab("settings") }
+            runOnUiThread {
+                if (isDirectMode()) {
+                    directSession?.showTab("settings")
+                } else {
+                    switchTab("settings")
+                }
+            }
         }
     }
 
@@ -601,10 +756,10 @@ class MainActivity : Activity() {
     }
 
     private fun getSavedUrl(): String =
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_URL, "") ?: ""
+        SecureVault.getString(getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), KEY_URL, "")
 
     private fun saveUrl(url: String) {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(KEY_URL, url).apply()
+        SecureVault.putString(getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), KEY_URL, url)
     }
 
     @Suppress("DEPRECATION")
@@ -635,6 +790,15 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (isDirectMode()) {
+            val dm = directSession
+            if (dm != null && dm.isPanelVisible()) {
+                dm.hidePanel()
+            } else {
+                dm?.show()
+            }
+            return
+        }
         if (streamLandscapeActive || customFullscreenView != null) {
             // During active game stream, Back toggles inline Settings/Return panel without dropping the stream
             if (settingsHandle.rootView.visibility == View.VISIBLE) {
@@ -679,6 +843,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        directSession?.stop()
         p2pHelper.destroy()
         gyroManager.stop()
         webView.destroy()

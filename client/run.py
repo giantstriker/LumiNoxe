@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-_BUILTIN_OTA_REV = 21
+_BUILTIN_OTA_REV = 34
 
 
 class _OtaSrcFinder(importlib.abc.MetaPathFinder):
@@ -32,6 +32,17 @@ class _OtaSrcFinder(importlib.abc.MetaPathFinder):
             parts = fullname.split(".")
             if len(parts) == 2:
                 mod_py = self._root / "src" / f"{parts[1]}.py"
+                if mod_py.is_file():
+                    return importlib.util.spec_from_file_location(fullname, str(mod_py))
+                pkg_init = self._root / "src" / parts[1] / "__init__.py"
+                if pkg_init.is_file():
+                    return importlib.util.spec_from_file_location(
+                        fullname,
+                        str(pkg_init),
+                        submodule_search_locations=[str(pkg_init.parent)],
+                    )
+            elif len(parts) == 3:
+                mod_py = self._root / "src" / parts[1] / f"{parts[2]}.py"
                 if mod_py.is_file():
                     return importlib.util.spec_from_file_location(fullname, str(mod_py))
         return None

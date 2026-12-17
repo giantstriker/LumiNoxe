@@ -4,13 +4,22 @@
   "client_version": "1.0.7",
   "modules": [
     {
+      "id": "direct_shim",
+      "file": "direct_shim.js",
+      "scope": "all",
+      "core": true,
+      "order": 5,
+      "size": 8781,
+      "sha256": "eb7e742dd2defe4cdbe82ccbe8d77cfca1829edcb08f78e2b2eafc19a9b77cd5"
+    },
+    {
       "id": "plugin_core",
       "file": "plugin_core.js",
       "scope": "all",
       "core": true,
       "order": 10,
-      "size": 126369,
-      "sha256": "4e66f38eba29e472881aa441b1e0187bf1d9f19cbc22125122069379fe1cbbeb"
+      "size": 123857,
+      "sha256": "9aeb35c81aee6f40d9645d93898170a974fa5c194b663e92cfc404aa05fea3d4"
     },
     {
       "id": "qos_defaults",
@@ -18,8 +27,8 @@
       "scope": "all",
       "core": true,
       "order": 20,
-      "size": 139681,
-      "sha256": "db5a8acb7d7fa943aac99df58c4cf16ebab4f737f8ceaacf85ef413b986e52ee"
+      "size": 136997,
+      "sha256": "eaee0be32c2016dc03e7b423c30a5628bd9818680e1dc96fbe3e5809217ee742"
     },
     {
       "id": "sunshine_sync",
@@ -36,8 +45,8 @@
       "scope": "stream",
       "core": false,
       "order": 40,
-      "size": 136999,
-      "sha256": "a9ec1eda77a18dcebe6eb1fae861a5b3cb3a1c96d7462e450630e831500a04a2"
+      "size": 133993,
+      "sha256": "527839bddf3a78876d0d0d8b6db213d9f61876117efdc4f262fe074c9677f21d"
     },
     {
       "id": "cursor_hide",
@@ -72,8 +81,8 @@
       "scope": "stream",
       "core": false,
       "order": 80,
-      "size": 191062,
-      "sha256": "b5fae8cb8c5588feb9db11861451be2a061402c30fbc3d7e22693ee130509718"
+      "size": 186478,
+      "sha256": "d18f6507bc118b062e2b5c7f5cc48aaf22cdaa98687c94d71b598ebc17e5361f"
     }
   ]
 }

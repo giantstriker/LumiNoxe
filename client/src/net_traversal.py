@@ -2472,27 +2472,56 @@ def _punch_session_tag(secret: bytes) -> bytes:
     return hashlib.sha256(secret + b":tag").digest()[:4]
 
 
+def _punch_obf_magic(secret: bytes) -> bytes:
+    return hmac.new(secret, b":lnxp-obf-v2", hashlib.sha256).digest()[:4]
+
+
+def _data_obf_magic(secret: bytes) -> bytes:
+    return hmac.new(secret, b":lnxd-obf-v2", hashlib.sha256).digest()[:4]
+
+
 def _pack_punch_packet(secret: bytes, stage: int, kind: int, seq: int = 0, sender_role: str = "") -> bytes:
+    """Pack an obfuscated, randomly padded, HMAC-authenticated punch probe (anti-DPI v2)."""
     tag = _punch_session_tag(secret)
+    obf_magic = _punch_obf_magic(secret)
     nonce = os.urandom(8)
     role_bit = 0x80 if sender_role == "helper" else 0x00
     stg_byte = role_bit | (int(stage) & 0x7F)
-    hdr = _PUNCH_MAGIC + struct.pack("!BB4sH", stg_byte, int(kind) & 0xFF, tag, int(seq) & 0xFFFF) + nonce
-    mac = hmac.new(secret, hdr, hashlib.sha256).digest()[:16]
-    return hdr + mac
+    plain_8 = struct.pack("!BB4sH", stg_byte, int(kind) & 0xFF, tag, int(seq) & 0xFFFF)
+    mask = hmac.new(secret, b":lnxp-mask" + nonce, hashlib.sha256).digest()[:8]
+    masked_8 = bytes(a ^ b for a, b in zip(plain_8, mask))
+    head = obf_magic + nonce + masked_8
+    pad = os.urandom(int.from_bytes(os.urandom(1), "big") % 16)
+    mac = hmac.new(secret, head + pad, hashlib.sha256).digest()[:16]
+    return head + mac + pad
 
 
 def _unpack_punch_packet(data: bytes, secret: bytes, expect_peer_of: str = "") -> Optional[tuple[int, int, int]]:
-    """Verify HMAC-SHA256 on an LNXP punch control packet; return `(stage, kind, seq)` or None.
-    When `expect_peer_of` ("host" or "helper") is given, rejects reflected self-packets."""
-    if len(data) != 36 or data[:4] != _PUNCH_MAGIC:
+    """Verify HMAC-SHA256 on v2 obfuscated or v1 legacy punch control packets; return `(stage, kind, seq)` or None."""
+    n = len(data)
+    if n < 36 or n > 64:
         return None
     expected_tag = _punch_session_tag(secret)
-    stg_byte, kind, tag, seq = struct.unpack("!BB4sH", data[4:12])
-    if tag != expected_tag:
-        return None
-    expected_mac = hmac.new(secret, data[:20], hashlib.sha256).digest()[:16]
-    if not hmac.compare_digest(data[20:36], expected_mac):
+    obf_magic = _punch_obf_magic(secret)
+    if data[:4] == obf_magic:
+        nonce = data[4:12]
+        pad = data[36:]
+        expected_mac = hmac.new(secret, data[:20] + pad, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(data[20:36], expected_mac):
+            return None
+        mask = hmac.new(secret, b":lnxp-mask" + nonce, hashlib.sha256).digest()[:8]
+        plain_8 = bytes(a ^ b for a, b in zip(data[12:20], mask))
+        stg_byte, kind, tag, seq = struct.unpack("!BB4sH", plain_8)
+        if tag != expected_tag:
+            return None
+    elif n == 36 and data[:4] == _PUNCH_MAGIC:
+        stg_byte, kind, tag, seq = struct.unpack("!BB4sH", data[4:12])
+        if tag != expected_tag:
+            return None
+        expected_mac = hmac.new(secret, data[:20], hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(data[20:36], expected_mac):
+            return None
+    else:
         return None
     sender_role = "helper" if (stg_byte & 0x80) else "host"
     if expect_peer_of and sender_role == expect_peer_of:
@@ -3125,7 +3154,10 @@ class _AggressivePunchSession:
             # Elevate relay thread priority & pre-allocate zero-copy buffers to eliminate
             # Windows scheduler preemption under 3D gaming load and CPython per-packet GC pauses!
             _elevate_relay_thread_priority()
-            data_prefix = _DATA_MAGIC + self.tag
+            punch_magic_obf = _punch_obf_magic(self.secret)
+            data_magic_obf = _data_obf_magic(self.secret)
+            data_prefix = data_magic_obf + self.tag
+            legacy_data_prefix = _DATA_MAGIC + self.tag
             rx_buf = bytearray(65536)
             rx_mv = memoryview(rx_buf)
             tx_buf = bytearray(65544)
@@ -3213,8 +3245,8 @@ class _AggressivePunchSession:
                                 self.rx_errors += 1
                                 break
                             drained += 1
-                            # Respond to late SYN/SYN_ACK/KEEPALIVE cleanly
-                            if n >= 4 and rx_buf[0:4] == _PUNCH_MAGIC:
+                            # Respond to late SYN/SYN_ACK/KEEPALIVE cleanly (v2 obfuscated or v1 legacy)
+                            if n >= 36 and (rx_buf[0:4] == punch_magic_obf or rx_buf[0:4] == _PUNCH_MAGIC):
                                 up = _unpack_punch_packet(bytes(raw_view), self.secret, expect_peer_of=self.role)
                                 if up:
                                     # Self-heal _win_peer on authenticated SYN_ACK/ACK/KEEPALIVE from peer's winning socket
@@ -3233,9 +3265,9 @@ class _AggressivePunchSession:
                                             pass
                                     elif up[1] == _PUNCH_ACK:
                                         ack_retries_left = 0
-                                self.last_active = now
-                                continue
-                            if n <= 8 or rx_buf[0:8] != data_prefix:
+                                    self.last_active = now
+                                    continue
+                            if n <= 8 or (rx_buf[0:8] != data_prefix and rx_buf[0:8] != legacy_data_prefix):
                                 continue
                             # Authenticated data packet -> always track peer's active winning/roamed endpoint
                             if raddr and raddr != self._win_peer:
@@ -3320,7 +3352,7 @@ class _AggressivePunchSession:
                                 self.rx_errors += 1
                                 break
                             drained += 1
-                            if n <= 0 or (n >= 4 and tx_buf[8:12] in (_PUNCH_MAGIC, _DATA_MAGIC)):
+                            if n <= 0 or (n >= 4 and tx_buf[8:12] in (_PUNCH_MAGIC, _DATA_MAGIC, punch_magic_obf, data_magic_obf)):
                                 continue
                             b_ip, b_port = str(baddr[0]), int(baddr[1])
                             cand_peer = (b_ip, b_port)
@@ -3384,7 +3416,7 @@ class _AggressivePunchSession:
                                 self.rx_errors += 1
                                 break
                             drained += 1
-                            if n <= 0 or (n >= 4 and tx_buf[8:12] in (_PUNCH_MAGIC, _DATA_MAGIC)):
+                            if n <= 0 or (n >= 4 and tx_buf[8:12] in (_PUNCH_MAGIC, _DATA_MAGIC, punch_magic_obf, data_magic_obf)):
                                 continue
                             if n > self.max_pkt_bytes:
                                 self.max_pkt_bytes = n

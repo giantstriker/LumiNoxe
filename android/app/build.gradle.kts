@@ -2,6 +2,7 @@ import java.io.File
 import java.util.Properties
 
 plugins {
+    id("com.chaquo.python")
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
@@ -54,8 +55,36 @@ android {
         applicationId = "com.luminoxe.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.0.5"
+        versionCode = 7
+        versionName = "1.1.0"
+        ndk { abiFilters += "arm64-v8a" }
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    sourceSets.getByName("main").assets.srcDir("../../client/assets/web_overlay")
+    sourceSets.getByName("main").assets.srcDir("src/directLicenses")
+    ndkVersion = "27.2.12479018"
+    packaging { jniLibs.useLegacyPackaging = true }
+
+    flavorDimensions += "mode"
+    productFlavors {
+        create("lite") {
+            dimension = "mode"
+            applicationIdSuffix = ".direct"
+            versionNameSuffix = "-direct"
+            buildConfigField("Boolean", "ENABLE_HUB", "false")
+            buildConfigField("Boolean", "ENABLE_DIRECT", "true")
+            buildConfigField("String", "DEFAULT_APP_MODE", "\"direct\"")
+        }
+        create("full") {
+            dimension = "mode"
+            buildConfigField("Boolean", "ENABLE_HUB", "true")
+            buildConfigField("Boolean", "ENABLE_DIRECT", "true")
+            buildConfigField("String", "DEFAULT_APP_MODE", "\"hub\"")
+        }
     }
 
     signingConfigs {
@@ -103,5 +132,22 @@ android {
 }
 
 dependencies {
-    // Zero AndroidX/Material bloat: reuses system Chromium WebView + native Android InputDevice APIs
+    implementation("androidx.core:core:1.13.1")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        System.getenv("DIRECT_PYTHON")?.let { buildPython(it) }
+        pip {
+            install("cryptography==42.0.8")
+            install("dnslib==0.9.26")
+        }
+    }
+    sourceSets.getByName("main") {
+        srcDir("../../client")
+        include("src/__init__.py", "src/net_traversal.py", "src/direct/*.py")
+        exclude("src/direct/desktop.py")
+    }
 }

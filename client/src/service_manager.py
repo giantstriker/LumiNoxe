@@ -186,6 +186,33 @@ def is_port_open(host: str, port: int, timeout: float = 0.15) -> bool:
         return False
 
 
+def is_sunshine_port_block_free(base_port: int) -> bool:
+    """Return True if all TCP/UDP ports used by a Sunshine instance around base_port are bindable."""
+    offsets = (-5, 0, 1, 9, 10, 11, 13, 21)
+    for off in offsets:
+        port = int(base_port) + off
+        if not (1024 <= port <= 65535):
+            return False
+        if not is_port_bindable(port):
+            return False
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            u.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+        finally:
+            u.close()
+    return True
+
+
+def find_free_sunshine_port_block(preferred: int = 48189) -> int:
+    """Find an isolated base port for Direct's Sunshine without touching mainline 47989."""
+    for base in range(max(48100, int(preferred)), 49500, 30):
+        if is_sunshine_port_block_free(base):
+            return base
+    return int(preferred)
+
+
 def is_port_bindable(port: int) -> bool:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -751,11 +778,12 @@ def _ensure_sunshine_config_acl(cfg_dir: Path) -> None:
 class ManagedSunshine:
     """Runs portable sunshine.exe directly inside <install_dir>\\.runtime\\sunshine (zero Admin / zero PowerShell!)."""
 
-    def __init__(self) -> None:
+    def __init__(self, direct: bool = False) -> None:
+        self.direct = bool(direct)
         self._proc: Optional[subprocess.Popen] = None
 
     def stop(self, cfg: ClientConfig, log: Callable[[str], None]) -> None:
-        if is_sunshine_service_installed():
+        if not self.direct and is_sunshine_service_installed():
             if is_admin():
                 run_hidden(["taskkill", "/F", "/IM", "sunshinesvc.exe"], timeout=8)
                 run_hidden(["sc.exe", "stop", SUNSHINE_SVC_NAME], timeout=10)
@@ -820,7 +848,7 @@ class ManagedSunshine:
             return True
 
         # If SYSTEM SunshineService is installed, start it via SCM instead of spawning a user-mode duplicate
-        if is_sunshine_service_installed():
+        if not self.direct and is_sunshine_service_installed():
             if is_admin():
                 log(f"正在通过 Windows 服务启动 {SUNSHINE_SVC_NAME} (SYSTEM)...")
                 run_hidden(["sc.exe", "start", SUNSHINE_SVC_NAME], timeout=15)
@@ -836,11 +864,13 @@ class ManagedSunshine:
             log(f"[警告] 等待 {SUNSHINE_SVC_NAME} 端口超时，请确认服务状态或以管理员重启。")
             return False
 
-        # Guard against an existing wedged sunshine.exe
-        if process_running("sunshine.exe"):
+        # Guard against an existing wedged sunshine.exe (in direct mode, check ONLY Direct's own exe path)
+        existing_direct = _find_pids_by_path(exe, "sunshine.exe") if self.direct else []
+        if (existing_direct if self.direct else process_running("sunshine.exe")):
             log("检测到残留的未就绪 sunshine.exe 进程，尝试清理...")
             self.stop(cfg, lambda _m: None)
-            if process_running("sunshine.exe") and not is_port_open("127.0.0.1", web_ui_port):
+            still_running = bool(_find_pids_by_path(exe, "sunshine.exe")) if self.direct else process_running("sunshine.exe")
+            if still_running and not is_port_open("127.0.0.1", web_ui_port):
                 log(
                     "[警告] 系统中存在无法结束的僵尸 sunshine.exe（通常由显卡驱动 NVENC 线程挂起引起）。"
                     "请按快捷键 Win + Ctrl + Shift + B 重置显卡驱动（或重启电脑）后再点启动 Sunshine。"
@@ -917,11 +947,11 @@ class ManagedMoonlightWeb:
             log(f"[错误] 未找到 {exe}，请先点击“一键接入并启动”。")
             return False
 
-        if is_admin():
+        if is_admin() and not getattr(self, "direct", False):
             ensure_web_firewall_rule(cfg, log, prompt_uac=False)
         # Auto-upgrade legacy 127.0.0.1 bind_address to 0.0.0.0 so LAN direct streaming works
         cfg_file = cfg.moonlight_dir() / "server" / "config.json"
-        if cfg_file.exists():
+        if cfg_file.exists() and not getattr(self, "direct", False):
             try:
                 j = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
                 ws = j.get("web_server")

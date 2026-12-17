@@ -925,10 +925,10 @@ class EmbeddedTunnelClient:
             await remote_session.close()
 
     async def _start_lan_sunshine_bridge(
-        self, local_session: aiohttp.ClientSession, port: int
+        self, local_session: aiohttp.ClientSession, port: int, *, direct: bool = False
     ) -> Optional[web.AppRunner]:
         """Start a LAN-only HTTP bridge on 0.0.0.0:(web_port+1) so local LAN streaming shares identical Sunshine coupling."""
-        if port <= 0 or port > 65535:
+        if not 0 <= port <= 65535 or (not direct and port == 0):
             return None
 
         def _sun_headers(with_json: bool = False) -> dict[str, str]:
@@ -997,6 +997,8 @@ class EmbeddedTunnelClient:
             peer = request.remote or ""
             if not _is_lan_peer(peer):
                 return web.json_response({"ok": False, "error": "lan_only"}, status=403)
+            if direct and request.headers.get("X-LNX-Bridge") != self._self_guard_secret:
+                return web.Response(status=403)
             if request.method == "OPTIONS":
                 return web.Response(status=204, headers=_cors_headers(request))
             resp = await handler(request)
@@ -1339,9 +1341,9 @@ class EmbeddedTunnelClient:
         app.router.add_post("/lp-api/sunshine/stop-session", handle_stop_session)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
-        site = web.TCPSite(runner, "0.0.0.0", port)
+        site = web.TCPSite(runner, "127.0.0.1" if direct else "0.0.0.0", port)
         await site.start()
-        if port != SELF_BEACON_PORT:
+        if not direct and port != SELF_BEACON_PORT:
             try:
                 beacon_site = web.TCPSite(runner, "127.0.0.1", SELF_BEACON_PORT)
                 await beacon_site.start()

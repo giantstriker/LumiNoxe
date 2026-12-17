@@ -604,34 +604,74 @@ class MobileP2PHelper(
         return sha256(combined).copyOf(4)
     }
 
+    private fun punchObfMagic(secret: ByteArray): ByteArray =
+        hmacSha256(secret, ":lnxp-obf-v2".toByteArray(Charsets.US_ASCII), 12).copyOf(4)
+
+    private fun dataObfMagic(secret: ByteArray): ByteArray =
+        hmacSha256(secret, ":lnxd-obf-v2".toByteArray(Charsets.US_ASCII), 12).copyOf(4)
+
     private fun packPunchPacket(secret: ByteArray, tag: ByteArray, stage: Int, kind: Int, seq: Int): ByteArray {
-        val pkt = ByteArray(36)
-        System.arraycopy(PUNCH_MAGIC, 0, pkt, 0, 4)
-        pkt[4] = (0x80 or (stage and 0x7F)).toByte() // helper role bit = 0x80
-        pkt[5] = (kind and 0xFF).toByte()
-        System.arraycopy(tag, 0, pkt, 6, 4)
-        pkt[10] = ((seq ushr 8) and 0xFF).toByte()
-        pkt[11] = (seq and 0xFF).toByte()
+        val obfMagic = punchObfMagic(secret)
         val nonce = ByteArray(8).also { RNG.nextBytes(it) }
-        System.arraycopy(nonce, 0, pkt, 12, 8)
-        val mac = hmacSha256(secret, pkt, 20)
+        val plain8 = ByteArray(8)
+        plain8[0] = (0x80 or (stage and 0x7F)).toByte() // helper role bit = 0x80
+        plain8[1] = (kind and 0xFF).toByte()
+        System.arraycopy(tag, 0, plain8, 2, 4)
+        plain8[6] = ((seq ushr 8) and 0xFF).toByte()
+        plain8[7] = (seq and 0xFF).toByte()
+
+        val maskInput = ":lnxp-mask".toByteArray(Charsets.US_ASCII) + nonce
+        val mask = hmacSha256(secret, maskInput, maskInput.size)
+        val masked8 = ByteArray(8) { i -> (plain8[i].toInt() xor mask[i].toInt()).toByte() }
+
+        val padLen = RNG.nextInt(16)
+        val pad = if (padLen > 0) ByteArray(padLen).also { RNG.nextBytes(it) } else ByteArray(0)
+        val pkt = ByteArray(36 + padLen)
+        System.arraycopy(obfMagic, 0, pkt, 0, 4)
+        System.arraycopy(nonce, 0, pkt, 4, 8)
+        System.arraycopy(masked8, 0, pkt, 12, 8)
+        val macSrc = ByteArray(20 + padLen)
+        System.arraycopy(pkt, 0, macSrc, 0, 20)
+        if (padLen > 0) System.arraycopy(pad, 0, macSrc, 20, padLen)
+        val mac = hmacSha256(secret, macSrc, macSrc.size)
         System.arraycopy(mac, 0, pkt, 20, 16)
+        if (padLen > 0) System.arraycopy(pad, 0, pkt, 36, padLen)
         return pkt
     }
 
     private fun unpackPeerPunchPacket(data: ByteArray, n: Int, secret: ByteArray, expectedTag: ByteArray): Triple<Int, Int, Int>? {
-        if (n != 36) return null
-        for (i in 0 until 4) if (data[i] != PUNCH_MAGIC[i]) return null
-        val stgByte = data[4].toInt() and 0xFF
+        if (n < 36 || n > 64) return null
+        val obfMagic = punchObfMagic(secret)
+        val isV2 = data[0] == obfMagic[0] && data[1] == obfMagic[1] && data[2] == obfMagic[2] && data[3] == obfMagic[3]
+        val isV1 = n == 36 && data[0] == PUNCH_MAGIC[0] && data[1] == PUNCH_MAGIC[1] && data[2] == PUNCH_MAGIC[2] && data[3] == PUNCH_MAGIC[3]
+        if (!isV2 && !isV1) return null
+
+        val plain8 = if (isV2) {
+            val padLen = n - 36
+            val macSrc = ByteArray(20 + padLen)
+            System.arraycopy(data, 0, macSrc, 0, 20)
+            if (padLen > 0) System.arraycopy(data, 36, macSrc, 20, padLen)
+            val expectedMac = hmacSha256(secret, macSrc, macSrc.size)
+            var diff = 0
+            for (i in 0 until 16) diff = diff or (data[20 + i].toInt() xor expectedMac[i].toInt())
+            if (diff != 0) return null
+            val nonce = data.copyOfRange(4, 12)
+            val maskInput = ":lnxp-mask".toByteArray(Charsets.US_ASCII) + nonce
+            val mask = hmacSha256(secret, maskInput, maskInput.size)
+            ByteArray(8) { i -> (data[12 + i].toInt() xor mask[i].toInt()).toByte() }
+        } else {
+            val expectedMac = hmacSha256(secret, data, 20)
+            var diff = 0
+            for (i in 0 until 16) diff = diff or (data[20 + i].toInt() xor expectedMac[i].toInt())
+            if (diff != 0) return null
+            ByteArray(8) { i -> data[4 + i] }
+        }
+        val stgByte = plain8[0].toInt() and 0xFF
         // Reject reflected helper packets (helper role bit = 0x80)
         if ((stgByte and 0x80) != 0) return null
-        for (i in 0 until 4) if (data[6 + i] != expectedTag[i]) return null
-        val expectedMac = hmacSha256(secret, data, 20)
-        var diff = 0
-        for (i in 0 until 16) diff = diff or (data[20 + i].toInt() xor expectedMac[i].toInt())
-        if (diff != 0) return null
-        val kind = data[5].toInt() and 0xFF
-        val seq = ((data[10].toInt() and 0xFF) shl 8) or (data[11].toInt() and 0xFF)
+        for (i in 0 until 4) if (plain8[2 + i] != expectedTag[i]) return null
+        val kind = plain8[1].toInt() and 0xFF
+        val seq = ((plain8[6].toInt() and 0xFF) shl 8) or (plain8[7].toInt() and 0xFF)
         return Triple(stgByte and 0x7F, kind, seq)
     }
 
@@ -799,7 +839,13 @@ class MobileP2PHelper(
     ) {
         private val secret = hexToBytes(secretHex)
         private val tag = punchSessionTag(secret)
+        private val punchObf = punchObfMagic(secret)
+        private val dataMagic = dataObfMagic(secret)
         private val dataPrefix = ByteArray(8).apply {
+            System.arraycopy(dataMagic, 0, this, 0, 4)
+            System.arraycopy(tag, 0, this, 4, 4)
+        }
+        private val legacyDataPrefix = ByteArray(8).apply {
             System.arraycopy(DATA_MAGIC, 0, this, 0, 4)
             System.arraycopy(tag, 0, this, 4, 4)
         }
@@ -1094,8 +1140,8 @@ class MobileP2PHelper(
                         val sender = try { ch.receive(rxBuf) as? InetSocketAddress } catch (_: Throwable) { null } ?: continue
                         rxBuf.flip()
                         val n = rxBuf.remaining()
-                        if (n != 36) continue
-                        val arr = ByteArray(36)
+                        if (n < 36 || n > 64) continue
+                        val arr = ByteArray(n)
                         rxBuf.get(arr)
                         val parsed = unpackPeerPunchPacket(arr, n, secret, tag) ?: continue
                         val (stg, pKind, pSeq) = parsed
@@ -1224,8 +1270,11 @@ class MobileP2PHelper(
                                 val n = rxBuf.position()
                                 if (n <= 0) continue
 
-                                // Control LNXP packet (SYN / SYN_ACK / ACK / KEEPALIVE)
-                                if (n == 36 && rxRaw[0] == PUNCH_MAGIC[0] && rxRaw[1] == PUNCH_MAGIC[1] && rxRaw[2] == PUNCH_MAGIC[2] && rxRaw[3] == PUNCH_MAGIC[3]) {
+                                // Control punch packet (SYN / SYN_ACK / ACK / KEEPALIVE, v2 obfuscated or v1 legacy)
+                                if (n in 36..64 && (
+                                        (rxRaw[0] == punchObf[0] && rxRaw[1] == punchObf[1] && rxRaw[2] == punchObf[2] && rxRaw[3] == punchObf[3]) ||
+                                        (n == 36 && rxRaw[0] == PUNCH_MAGIC[0] && rxRaw[1] == PUNCH_MAGIC[1] && rxRaw[2] == PUNCH_MAGIC[2] && rxRaw[3] == PUNCH_MAGIC[3])
+                                    )) {
                                     val up = unpackPeerPunchPacket(rxRaw, n, secret, tag)
                                     if (up != null) {
                                         if (up.second == PUNCH_SYN_ACK || up.second == PUNCH_ACK || up.second == PUNCH_KEEPALIVE) {
@@ -1239,17 +1288,26 @@ class MobileP2PHelper(
                                             try { wChan.send(ByteBuffer.wrap(ack), raddr) } catch (_: Throwable) {}
                                         }
                                         lastActiveMs = nowMs
+                                        continue
                                     }
-                                    continue
                                 }
 
-                                // Authenticated LNXD data packet
+                                // Authenticated data packet (v2 obfuscated or v1 legacy)
                                 if (n <= 8) continue
                                 var prefixOk = true
                                 for (i in 0 until 8) {
                                     if (rxRaw[i] != dataPrefix[i]) {
                                         prefixOk = false
                                         break
+                                    }
+                                }
+                                if (!prefixOk) {
+                                    prefixOk = true
+                                    for (i in 0 until 8) {
+                                        if (rxRaw[i] != legacyDataPrefix[i]) {
+                                            prefixOk = false
+                                            break
+                                        }
                                     }
                                 }
                                 if (!prefixOk) continue

@@ -200,6 +200,24 @@ def run_self_test(out_file: str | None = None) -> int:
     from . import ota_updater as _ota
     from . import tunnel as _tun  # noqa: F401
 
+    try:
+        import json as _json
+        from .direct import auth as _d_auth, gateway as _d_gw, overlay as _d_ov, session as _d_ses, transport as _d_tr  # noqa: F401
+        from .config_store import dpapi_protect as _dpapi
+        from .installer import resource_path as _res_path
+        probe = _d_auth.identity()
+        if _dpapi(_dpapi(probe.encode()), True) != probe.encode():
+            raise RuntimeError("DPAPI self-test failed")
+        bundled = _d_ov.Offer(_res_path("assets/web_overlay"), probe)
+        _d_auth.verify(_d_auth.public(probe), *_json.loads(bundled.signed))
+        emit(f"Direct: DPAPI, Ed25519, signed overlay r{bundled.revision} OK")
+    except Exception as exc:
+        emit(f"Direct self-test failed: {exc}")
+        if out_file:
+            with open(out_file, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        return 1
+
     pkgs = check_bundled_packages()
     emit(f"=== LumiNoxeClient v{_cli_ver} (ota_r{_ota.OTA_PATCH_REV}) Self-Test ===")
     emit(f"frozen: {getattr(sys, 'frozen', False)}  admin: {is_admin()}  ota_dir: {os.environ.get('LUMINOXE_OTA_DIR', '') or 'builtin'}")
@@ -316,6 +334,25 @@ def main() -> None:
         sys.exit(run_self_test(out))
 
     _enable_high_dpi()
-    from .ui import launch_gui
+    bg_flag = "--background" in sys.argv
+    if "--mode" in sys.argv:
+        idx = sys.argv.index("--mode")
+        mode = sys.argv[idx + 1].strip().lower() if idx + 1 < len(sys.argv) else "hub"
+    elif "--direct" in sys.argv or "--ota-reconnect-host" in sys.argv or "--ota-reconnect-remote" in sys.argv:
+        mode = "direct"
+    elif "--hub" in sys.argv:
+        mode = "hub"
+    else:
+        mode = "direct" if str(getattr(load_config(), "client_mode", "hub")).lower() == "direct" else "hub"
 
-    launch_gui(start_in_background=("--background" in sys.argv))
+    while True:
+        if mode == "direct":
+            from .direct.desktop import launch as launch_direct
+            next_mode = launch_direct()
+        else:
+            from .ui import launch_gui
+            next_mode = launch_gui(start_in_background=bg_flag)
+            bg_flag = False
+        if next_mode not in ("hub", "direct"):
+            break
+        mode = next_mode

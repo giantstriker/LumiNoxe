@@ -10,8 +10,9 @@
       var nm = path.match(/^\/n\/([^/]+)/);
       var targetNodeId = nm ? decodeURIComponent(nm[1]) : "";
       var isStreamPage = /\/stream\.html$/i.test(path);
-      var isLoopback = /^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)$/.test(host);
-      var isLanHost = isLoopback || /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+      var isDirectGateway = Boolean(window.__LNX_DIRECT_PORTS__);
+      var isLoopback = !isDirectGateway && /^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)$/.test(host);
+      var isLanHost = isLoopback || (!isDirectGateway && /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host));
       var rawLang = (document.cookie.match(/(?:^|;\s*)lp_lang=([^;]+)/) || [null, navigator.language || "en"])[1] || "en";
       rawLang = decodeURIComponent(rawLang).toLowerCase().replace("_", "-");
       var I18N = {
@@ -188,6 +189,9 @@
       if (isLoopback) {
         enforceSelfBlockNow();
         selfCheckPromise = Promise.resolve(true);
+      } else if (isDirectGateway) {
+        selfResolved = true;
+        selfCheckPromise = Promise.resolve(false);
       } else {
         // Each probe marks whether it queries the TARGET host directly (isTarget) vs local loopback (127.0.0.1).
         // Loopback probes MUST match targetNodeId so Machine A can still stream Machine B over LAN or WAN!

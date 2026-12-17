@@ -329,9 +329,15 @@ object WarmUiKit {
         val onRescan: () -> Unit
     )
 
+    data class ModeConfig(
+        val getActiveMode: () -> String,
+        val onSelectMode: (String) -> Unit
+    )
+
     data class SettingsConfig(
         val title: String,
         val subtitle: String,
+        val modeConfig: ModeConfig? = null,
         val getOrientPref: () -> String,
         val onSetOrientPref: (String) -> Unit,
         val onReloadPage: (() -> Unit)? = null,
@@ -401,6 +407,58 @@ object WarmUiKit {
         })
         head.addView(titleCol)
         column.addView(head)
+
+        // 0. Unified Running Mode Switcher (full dual-mode builds only)
+        var refreshMode: (() -> Unit)? = null
+        cfg.modeConfig?.let { mcfg ->
+            val modeCard = sectionCard(ctx)
+            modeCard.addView(TextView(ctx).apply {
+                text = "连接工作模式"
+                textSize = 14.5f
+                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                setTextColor(WarmPalette.INK)
+            })
+            modeCard.addView(TextView(ctx).apply {
+                text = "按需懒加载切换引擎，未启用的模式不占用后台资源"
+                textSize = 11.5f
+                setTextColor(WarmPalette.MUTED)
+                setPadding(0, dp(ctx, 2), 0, dp(ctx, 10))
+            })
+            val modeOpts = listOf(
+                "hub" to ("Hub 云私服模式" to "登录自建 Hub，支持自动 P2P 打洞与云中转兜底"),
+                "direct" to ("Direct 无中心直连模式" to "无需中心服务器，扫码绑定 + 动态口令直连主机")
+            )
+            val modeRows = mutableMapOf<String, Triple<LinearLayout, ImageView, TextView>>()
+            lateinit var doRefreshMode: () -> Unit
+            doRefreshMode = {
+                val cur = mcfg.getActiveMode()
+                modeOpts.forEach { (value, pair) ->
+                    val active = cur == value
+                    val triple = modeRows[value] ?: return@forEach
+                    val (btn, iv, tv) = triple
+                    val fill = if (active) WarmPalette.PEACH else WarmPalette.PAPER
+                    val stroke = if (active) WarmPalette.CLAY else WarmPalette.LINE
+                    val fg = if (active) WarmPalette.RUST else WarmPalette.INK
+                    btn.background = pillRipple(ctx, fill, stroke, radiusDp = 12)
+                    iv.setColorFilter(fg)
+                    tv.setTextColor(fg)
+                    tv.text = if (active) "● 当前 · ${pair.first}" else pair.first
+                }
+            }
+            modeOpts.forEach { (value, pair) ->
+                val iconRes = if (value == "hub") R.drawable.ic_globe else R.drawable.ic_p2p_bolt
+                val triple = actionButton(ctx, iconRes, pair.first, pair.second) {
+                    if (mcfg.getActiveMode() != value) {
+                        mcfg.onSelectMode(value)
+                    }
+                    doRefreshMode()
+                }
+                modeRows[value] = triple
+                modeCard.addView(triple.first)
+            }
+            refreshMode = doRefreshMode
+            column.addView(modeCard)
+        }
 
         // 1. Screen Orientation inline buttons (NO modal popup)
         val orientCard = sectionCard(ctx)
@@ -683,6 +741,7 @@ object WarmUiKit {
         scroll.addView(outer)
 
         val refreshAll = {
+            refreshMode?.invoke()
             refreshOrient()
             refreshUrl?.invoke()
             refreshExtra?.invoke()

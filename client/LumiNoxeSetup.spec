@@ -16,6 +16,7 @@ a = Analysis(
         'unittest', 'pydoc', 'doctest', 'xmlrpc', 'email',
     ],
     noarchive=False,
+    optimize=2,
 )
 
 pyz = PYZ(a.pure)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import shutil
 import sys
@@ -20,11 +21,14 @@ from .i18n import detect_sunshine_locale
 from .service_manager import (
     ManagedMoonlightWeb,
     ManagedSunshine,
+    _find_pids_by_path,
     find_free_port,
+    find_free_sunshine_port_block,
     get_sunshine_ports,
     install_system_boot_service,
     is_admin,
     is_port_open,
+    is_sunshine_port_block_free,
     is_system_boot_service_enabled,
     is_system_daemon_alive,
     register_autostart,
@@ -37,28 +41,71 @@ from .service_manager import (
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 PKG_SUNSHINE = "Sunshine-Windows-AMD64-portable.zip"
+PKG_SUNSHINE_DIRECT = "Sunshine-Foundation-Direct-x64.zip"
 PKG_MOONLIGHT = "moonlight-web-v3.0.2-windows.zip"
 
 
+def extract_sunshine_archive(zpath: Path, sun_dir: Path) -> None:
+    """Extract a portable Sunshine zip into sun_dir, stripping a single top-level Sunshine/ folder if present."""
+    sun_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zpath, "r") as zf:
+        infos = zf.infolist()
+        top_names = {info.filename.split("/", 1)[0] for info in infos if info.filename and not info.filename.startswith("__MACOSX")}
+        strip_prefix = ""
+        if len(top_names) == 1:
+            sole = next(iter(top_names))
+            if any(info.filename == f"{sole}/sunshine.exe" for info in infos):
+                strip_prefix = f"{sole}/"
+        if not strip_prefix:
+            zf.extractall(sun_dir)
+            return
+        root_resolved = sun_dir.resolve()
+        for info in infos:
+            rel = info.filename
+            if not rel or rel.startswith("__MACOSX"):
+                continue
+            if rel.startswith(strip_prefix):
+                rel = rel[len(strip_prefix):]
+            if not rel:
+                continue
+            dst = (sun_dir / rel).resolve()
+            if dst != root_resolved and root_resolved not in dst.parents:
+                raise ValueError(f"Unsafe zip entry path: {info.filename}")
+            if info.is_dir():
+                dst.mkdir(parents=True, exist_ok=True)
+            else:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src, open(dst, "wb") as out:
+                    shutil.copyfileobj(src, out)
+
+
 def resource_path(relative: str) -> Path:
+    ota_dir = os.environ.get("LUMINOXE_OTA_DIR", "").strip()
+    if ota_dir:
+        cand = Path(ota_dir) / relative
+        if cand.exists():
+            return cand
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         return Path(sys._MEIPASS) / relative
     return Path(__file__).resolve().parent.parent / relative
 
 
-def check_bundled_packages() -> dict[str, tuple[bool, Path]]:
+def check_bundled_packages(direct: bool = False) -> dict[str, tuple[bool, Path]]:
     base = app_base_dir()
+    sun_pkg = PKG_SUNSHINE_DIRECT if direct else PKG_SUNSHINE
     runtime_checks = {
-        PKG_SUNSHINE: base / ".runtime" / "sunshine" / "sunshine.exe",
+        sun_pkg: base / ".runtime" / "sunshine" / "sunshine.exe",
         PKG_MOONLIGHT: base / ".runtime" / "moonlight-web" / "package" / "web-server.exe",
     }
     res: dict[str, tuple[bool, Path]] = {}
-    for name in (PKG_SUNSHINE, PKG_MOONLIGHT):
+    for name in (sun_pkg, PKG_MOONLIGHT):
         rt_exe = runtime_checks[name]
         if rt_exe.exists():
             res[name] = (True, rt_exe)
         else:
             zp = resource_path(f"packages/{name}")
+            if not zp.exists() and name == PKG_SUNSHINE_DIRECT:
+                zp = resource_path(f"packages/{PKG_SUNSHINE}")
             res[name] = (zp.exists(), zp)
     return res
 
@@ -165,11 +212,76 @@ def _ensure_sunshine_qos_defaults(cfg: ClientConfig, log: Callable[[str], None])
     return False
 
 
+def ensure_direct_sunshine_config(cfg: ClientConfig, log: Callable[[str], None]) -> int:
+    """Ensure Direct's isolated Sunshine uses an unused port block (default 48189+) and never collides with mainline 47989."""
+    conf = cfg.sunshine_conf()
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    if conf.exists():
+        try:
+            lines = conf.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except Exception:
+            lines = []
+
+    kv: dict[str, str] = {}
+    for line in lines:
+        s = line.strip()
+        if s and not s.startswith("#") and "=" in s:
+            k, v = s.split("=", 1)
+            kv[k.strip().lower()] = v.strip()
+
+    direct_running = bool(_find_pids_by_path(cfg.sunshine_exe(), "sunshine.exe"))
+    current_port = 0
+    if "port" in kv:
+        try:
+            current_port = int(kv["port"])
+        except Exception:
+            current_port = 0
+
+    chosen_port = current_port
+    if chosen_port < 48100 or chosen_port == 47989 or (not direct_running and not is_sunshine_port_block_free(chosen_port)):
+        chosen_port = find_free_sunshine_port_block(48189)
+
+    updates = {"port": str(chosen_port)}
+    if "sunshine_name" not in kv:
+        updates["sunshine_name"] = "LumiNoxe-Direct"
+    if "upnp" not in kv:
+        updates["upnp"] = "disabled"
+
+    seen: set[str] = set()
+    new_lines: list[str] = []
+    changed = False
+    for line in lines:
+        s = line.strip()
+        if s and not s.startswith("#") and "=" in s:
+            k, v = s.split("=", 1)
+            kl = k.strip().lower()
+            if kl in updates:
+                seen.add(kl)
+                if v.strip() != updates[kl]:
+                    new_lines.append(f"{kl} = {updates[kl]}")
+                    changed = True
+                else:
+                    new_lines.append(line)
+                continue
+        new_lines.append(line)
+    for k, v in updates.items():
+        if k not in seen:
+            new_lines.append(f"{k} = {v}")
+            changed = True
+    if changed or not conf.exists():
+        conf.write_text("\n".join(new_lines).rstrip("\n") + "\n", encoding="utf-8")
+        log(f"已隔离配置 Direct 独立版 Sunshine 端口: port={chosen_port} (Web UI :{chosen_port + 1})")
+    return chosen_port
+
+
 def install_sunshine(
     cfg: ClientConfig,
     sun_mgr: ManagedSunshine,
     log: Callable[[str], None],
     extract: bool = True,
+    *,
+    direct: bool = False,
 ) -> bool:
     log("=== [2/5] 解压并启动同目录便携版 Sunshine ===")
     rt = cfg.runtime_dir()
@@ -181,14 +293,19 @@ def install_sunshine(
     already_running = is_port_open("127.0.0.1", web_ui_port) or is_port_open("127.0.0.1", stream_port)
 
     if not exe.exists():
-        zpath = resource_path(f"packages/{PKG_SUNSHINE}")
+        pkg_name = PKG_SUNSHINE_DIRECT if direct else PKG_SUNSHINE
+        zpath = resource_path(f"packages/{pkg_name}")
+        if not zpath.exists() and direct:
+            zpath = resource_path(f"packages/{PKG_SUNSHINE}")
         preinstalled_sun = app_base_dir() / ".runtime" / "sunshine"
-        if zpath.exists():
+        if (preinstalled_sun / "sunshine.exe").exists() and preinstalled_sun.resolve() != sun_dir.resolve() and not extract:
             sun_mgr.stop(cfg, lambda _m: None)
-            sun_dir.mkdir(parents=True, exist_ok=True)
+            log(f"正在同步预装版 Sunshine 到 {sun_dir} ...")
+            shutil.copytree(preinstalled_sun, sun_dir, dirs_exist_ok=True)
+        elif zpath.exists():
+            sun_mgr.stop(cfg, lambda _m: None)
             log(f"正在解压便携版 Sunshine 到同目录运行环境 {sun_dir} ...")
-            with zipfile.ZipFile(zpath, "r") as zf:
-                zf.extractall(sun_dir)
+            extract_sunshine_archive(zpath, sun_dir)
             log("便携版 Sunshine 解压完成（无需安装到 C:\\Program Files，无需管理员权限）。")
         elif (preinstalled_sun / "sunshine.exe").exists() and preinstalled_sun.resolve() != sun_dir.resolve():
             sun_mgr.stop(cfg, lambda _m: None)
@@ -201,6 +318,8 @@ def install_sunshine(
         log(f"检测到同目录便携版 Sunshine ({sun_dir})，跳过重复解压。")
 
     (sun_dir / "config").mkdir(parents=True, exist_ok=True)
+    if direct:
+        ensure_direct_sunshine_config(cfg, log)
     locale_changed = _ensure_sunshine_locale(cfg, log)
     qos_changed = _ensure_sunshine_qos_defaults(cfg, log)
     stream_port, web_ui_port = get_sunshine_ports(cfg)
@@ -235,6 +354,7 @@ def install_moonlight(
     web_mgr: ManagedMoonlightWeb,
     log: Callable[[str], None],
     extract: bool = True,
+    *, direct: bool = False,
 ) -> bool:
     log("=== [3/5] 部署并配置 moonlight-web ===")
     web_mgr.stop(cfg, log)
@@ -244,7 +364,8 @@ def install_moonlight(
     if free_port != int(cfg.web_port):
         log(f"[自动避让] 本机端口 {cfg.web_port} 已被其他进程占用，自动切换到空闲端口 {free_port}。")
         cfg.web_port = free_port
-        save_config(cfg)
+        if not direct:
+            save_config(cfg)
 
     rt = cfg.runtime_dir()
     set_folder_hidden(rt)
@@ -291,13 +412,15 @@ def install_moonlight(
     b = cfg.assigned
     j = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
     ws = j.setdefault("web_server", {})
-    ws["bind_address"] = f"0.0.0.0:{int(cfg.web_port)}"
+    ws["bind_address"] = f"127.0.0.1:{int(cfg.web_port)}" if direct else f"0.0.0.0:{int(cfg.web_port)}"
     ws["url_path_prefix"] = b.url_prefix
     ws["first_login_create_admin"] = True
     ws["first_login_assign_global_hosts"] = True
 
     webrtc_cfg = j.setdefault("webrtc", {})
-    webrtc_cfg["include_loopback_candidates"] = False
+    webrtc_cfg["include_loopback_candidates"] = direct
+    if direct:
+        webrtc_cfg["ice_servers"] = []
     webrtc_cfg["port_range"] = {"min": 48550, "max": 48565}
     if b.turn_host:
         ice = [

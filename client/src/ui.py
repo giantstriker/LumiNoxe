@@ -675,6 +675,7 @@ class LumiNoxeClientApp(tk.Tk):
         self._web_mgr = ManagedMoonlightWeb()
         self._tunnel: EmbeddedTunnelClient | None = None
         self._tray_icon: pystray.Icon | None = None
+        self.switch_to_mode: str | None = None
         self._hdr: tk.Frame | None = None
         self._nb: _SegmentedTabHost | None = None
         self._last_status: dict | None = None
@@ -766,6 +767,31 @@ class LumiNoxeClientApp(tk.Tk):
         x = self._lang_btn.winfo_rootx()
         y = self._lang_btn.winfo_rooty() + self._lang_btn.winfo_height() + 4
         menu.tk_popup(x, y)
+
+    def _switch_to_direct_mode(self) -> None:
+        if self._quitting:
+            return
+        cur_cfg = self._read_from_ui()
+        cur_cfg.client_mode = "direct"
+        save_config(cur_cfg)
+        self.switch_to_mode = "direct"
+        self._quitting = True
+        try:
+            if self._tunnel:
+                self._tunnel.stop()
+        except Exception:
+            pass
+        try:
+            if not is_system_daemon_alive(cur_cfg):
+                self._web_mgr.stop(cur_cfg, lambda _m: None)
+        except Exception:
+            pass
+        try:
+            if self._tray_icon:
+                self._tray_icon.stop()
+        except Exception:
+            pass
+        self.destroy()
 
     def _switch_language(self, code: str) -> None:
         if code == self._lang:
@@ -927,6 +953,21 @@ class LumiNoxeClientApp(tk.Tk):
             font=("Microsoft YaHei UI", 8, "bold"),
         )
         self._lang_btn.pack(side="right", padx=(6, 0))
+
+        self._direct_btn = PillButton(
+            top_row,
+            "Direct 直连",
+            self._switch_to_direct_mode,
+            bg=PALETTE["PEACH"],
+            hover_bg=PALETTE["OAT_HOVER"],
+            fg=PALETTE["RUST"],
+            border=PALETTE["LINE"],
+            height=26,
+            radius=9,
+            pad_x=9,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        )
+        self._direct_btn.pack(side="right", padx=(6, 0))
 
         if is_admin():
             PillBadge(
@@ -2279,6 +2320,7 @@ class LumiNoxeClientApp(tk.Tk):
             _reprobe()
 
 
-def launch_gui(start_in_background: bool = False) -> None:
+def launch_gui(start_in_background: bool = False) -> str | None:
     app = LumiNoxeClientApp(start_in_background=start_in_background)
     app.mainloop()
+    return app.switch_to_mode

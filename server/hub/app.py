@@ -731,7 +731,7 @@ async def _coordinate_owner_overlay_sync(app: web.Application, owner: str, sessi
 
 
 _OTA_PATH_RE = re.compile(
-    r"^(?:src/[a-z_][a-z0-9_]{0,47}\.py|assets/web_overlay/[a-z0-9][a-z0-9_-]{0,47}\.(?:js|json))$"
+    r"^(?:src/(?:direct/)?[a-z_][a-z0-9_]{0,47}\.py|assets/web_overlay/[a-z0-9][a-z0-9_-]{0,47}\.(?:js|json))$"
 )
 _OTA_MAX_B64 = 2 * 1024 * 1024
 
@@ -751,7 +751,7 @@ def _validate_peer_ota_bundle(bundle: Any) -> tuple[bool, str]:
     manifest = bundle.get("files_manifest")
     if not isinstance(b64, str) or not b64 or len(b64) > _OTA_MAX_B64:
         return False, "invalid_payload_size"
-    if not isinstance(manifest, list) or not manifest or len(manifest) > 64:
+    if not isinstance(manifest, list) or not manifest or len(manifest) > 96:
         return False, "invalid_manifest"
     try:
         gz = base64.b64decode(b64.encode("ascii"), validate=True)

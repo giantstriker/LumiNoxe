@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import ctypes
 import json
 import os
 import socket
@@ -10,6 +12,28 @@ from pathlib import Path
 from typing import Optional
 
 from .i18n import active_lang, tr
+
+
+class _DPAPIBlob(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_uint32), ("ptr", ctypes.c_void_p)]
+
+
+def dpapi_protect(data: bytes, decrypt: bool = False, *, local_machine: bool = False) -> bytes:
+    """Protect or unprotect bytes via Windows DPAPI (zero overhead outside config load/save)."""
+    if os.name != "nt":
+        return data
+    api = ctypes.windll.crypt32
+    fn = api.CryptUnprotectData if decrypt else api.CryptProtectData
+    buf = ctypes.create_string_buffer(data)
+    src = _DPAPIBlob(len(data), ctypes.addressof(buf))
+    out = _DPAPIBlob()
+    flags = 0x1 | (0x4 if (local_machine and not decrypt) else 0x0)
+    if not fn(ctypes.byref(src), None, None, None, None, flags, ctypes.byref(out)):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(out.ptr, out.size)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(out.ptr))
 
 
 def app_base_dir() -> Path:
@@ -63,6 +87,9 @@ class AssignedBundle:
 @dataclass
 class ClientConfig:
     client_id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
+
+    # Working mode: "hub" (cloud Hub + relay fallback) | "direct" (serverless P2P)
+    client_mode: str = "hub"
 
     # Essential inputs (token-only verification; account registration lives on web)
     server_url: str = ""
@@ -149,6 +176,32 @@ def config_file_path() -> Path:
     return app_base_dir() / "luminoxe_client.json"
 
 
+def secrets_file_path() -> Path:
+    return config_file_path().with_name("luminoxe_secrets.dpapi")
+
+
+def _load_encrypted_secrets(sp: Path) -> dict[str, str]:
+    if not sp.is_file():
+        return {}
+    try:
+        raw = dpapi_protect(sp.read_bytes(), decrypt=True)
+        obj = json.loads(raw.decode("utf-8"))
+        return {str(k): str(v) for k, v in obj.items()} if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_encrypted_secrets(sp: Path, secrets_map: dict[str, str]) -> None:
+    payload = json.dumps(secrets_map, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        blob = dpapi_protect(payload, decrypt=False, local_machine=True)
+    except Exception:
+        blob = dpapi_protect(payload, decrypt=False, local_machine=False)
+    tmp = sp.with_suffix(".dpapi.tmp")
+    tmp.write_bytes(blob)
+    os.replace(tmp, sp)
+
+
 def _legacy_config_file_paths() -> list[Path]:
     base = app_base_dir()
     return [base / "luminaplay_client.json", base / "remoteplay_client.json"]
@@ -181,8 +234,22 @@ def load_config() -> ClientConfig:
             continue
         cfg = _parse_config_file(src)
         if cfg is not None:
-            if is_legacy:
-                cfg.install_dir = str(app_base_dir())
+            sec = _load_encrypted_secrets(secrets_file_path())
+            migrated_plain = False
+            if sec:
+                if sec.get("join_token") and not cfg.join_token:
+                    cfg.join_token = sec["join_token"]
+                if sec.get("mw_pass") and not cfg.mw_pass:
+                    cfg.mw_pass = sec["mw_pass"]
+                if sec.get("sunshine_pass") and not cfg.sunshine_pass:
+                    cfg.sunshine_pass = sec["sunshine_pass"]
+                if sec.get("turn_pass") and not cfg.assigned.turn_pass:
+                    cfg.assigned.turn_pass = sec["turn_pass"]
+            elif any((cfg.join_token, cfg.mw_pass, cfg.sunshine_pass, cfg.assigned.turn_pass)):
+                migrated_plain = True
+            if is_legacy or migrated_plain:
+                if is_legacy:
+                    cfg.install_dir = str(app_base_dir())
                 try:
                     save_config(cfg)
                 except Exception:
@@ -194,8 +261,28 @@ def load_config() -> ClientConfig:
 def save_config(cfg: ClientConfig) -> Path:
     p = config_file_path()
     p.parent.mkdir(parents=True, exist_ok=True)
+    secrets_map = {
+        "join_token": cfg.join_token or "",
+        "mw_pass": cfg.mw_pass or "",
+        "sunshine_pass": cfg.sunshine_pass or "",
+        "turn_pass": cfg.assigned.turn_pass or "",
+    }
+    dpapi_saved = False
+    try:
+        _save_encrypted_secrets(secrets_file_path(), secrets_map)
+        dpapi_saved = True
+    except Exception:
+        dpapi_saved = False
+
     data = asdict(cfg)
     data["reset_mw_data"] = False
+    if dpapi_saved and os.name == "nt":
+        # Strip plaintext credentials from JSON once safely persisted in DPAPI
+        data["join_token"] = ""
+        data["mw_pass"] = ""
+        data["sunshine_pass"] = ""
+        if isinstance(data.get("assigned"), dict):
+            data["assigned"]["turn_pass"] = ""
     payload = json.dumps(data, ensure_ascii=False, indent=2)
     # Keep a .bak copy of the previous valid config and atomically swap via .tmp
     if p.exists() and _parse_config_file(p) is not None:
