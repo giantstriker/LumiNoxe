@@ -1195,6 +1195,9 @@
         var connPref = getConnPreference();
         var forceTurnOnce = false;
         try {
+          if (typeof URLSearchParams === "function" && new URLSearchParams(location.search || "").get("lp_relay") === "1") {
+            forceTurnOnce = true;
+          }
           var rawFt = sessionStorage.getItem(FORCE_TURN_KEY);
           if (rawFt) {
             sessionStorage.removeItem(FORCE_TURN_KEY);

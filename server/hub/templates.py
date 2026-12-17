@@ -63,27 +63,36 @@ body :focus-visible{outline:3px solid var(--lp-clay)!important;outline-offset:3p
 #ask button:last-child{color:var(--lp-rust);border-color:currentColor;background:transparent}
 body .btns a.go{background:var(--lp-oat);color:var(--lp-ink);border:1px solid var(--lp-line)}
 #mobile-nav{display:none}
-body .hdr-actions,body .card-actions,body .gen-row{gap:12px;flex-wrap:wrap}
-@media(max-width:760px){
- body :is(button,.btn-enter,.btn-lan,.btn-ghost,.lang-opt,#theme){min-height:44px;min-width:44px}
+body .hdr-actions,body .card-actions,body .gen-row{gap:10px;flex-wrap:wrap}
+.lp-tab-page{display:block}
+#lp-page-settings{display:none}
+.lp-mobile-only{display:none!important}
+@media(max-width:760px),html.lp-apk{
+ .lp-mobile-only{display:inline-flex!important}
+ body{padding:14px 12px 24px!important}
+ body :is(button,.btn-enter,.btn-lan,.btn-relay,.btn-ghost,.lang-opt,#theme){min-height:40px;min-width:40px}
  #ask{margin:auto 0 0;width:100%;max-width:none;border-radius:20px 20px 0 0;padding-bottom:calc(20px + env(safe-area-inset-bottom))}
  #ask button{flex:1}
  .box form .submit-btn{position:sticky;bottom:calc(12px + env(safe-area-inset-bottom));width:100%}
- body .card-actions{display:grid;gap:12px}
  body .gen-row .btn-primary{width:100%}
  body .panel td button{margin-block:6px}
- body .card .btn-del{margin-left:auto}
- body .wrap:has(.token-bar){display:flex;flex-direction:column}
- body .token-bar{order:3;margin-top:24px}
- body .new-secret{order:4}
- body:has(#mobile-nav){padding-bottom:calc(88px + env(safe-area-inset-bottom))}
- #mobile-nav{position:fixed;inset:auto 0 0;z-index:20;display:flex;gap:12px;background:var(--lp-card);border-top:1px solid var(--lp-line);padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
- #mobile-nav a{flex:1;display:grid;place-items:center;text-decoration:none;color:var(--lp-muted);min-height:44px;border-radius:12px}
- #mobile-nav a[aria-current]{color:var(--lp-rust);background:var(--lp-oat)}
+ body:has(#mobile-nav){padding-bottom:calc(84px + env(safe-area-inset-bottom))!important}
+ html.lp-apk #mobile-nav{display:none!important}
+ html.lp-apk body{padding-bottom:20px!important}
+ .lp-tab-page{display:none!important}
+ .lp-tab-page.lp-tab-active{display:block!important}
+ body .grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:10px!important}
+ body .grid .card{padding:11px!important;min-width:0;border-radius:12px!important;gap:5px!important}
+ body .grid .card .name{font-size:14px!important;gap:5px!important}
+ body .grid .card .meta{font-size:10.5px!important;line-height:1.35}
+ body .grid .card-actions{display:grid!important;grid-template-columns:1fr;gap:6px!important;margin-top:6px!important}
+ body .grid .card :is(.btn-enter,.btn-lan,.btn-relay){min-height:32px!important;min-width:0!important;padding:6px 8px!important;font-size:11.5px!important;border-radius:8px!important}
+ body .grid .card :is(.btn-del,.btn-rename){min-height:24px!important;min-width:0!important;padding:2px 6px!important;font-size:10.5px!important}
+ #mobile-nav{position:fixed;inset:auto 0 0;z-index:20;display:flex;gap:8px;background:var(--lp-card);border-top:1px solid var(--lp-line);padding:8px 12px calc(8px + env(safe-area-inset-bottom))}
+ #mobile-nav a,#mobile-nav button{flex:1;display:grid;place-items:center;text-decoration:none;color:var(--lp-muted);background:transparent;border:0;min-height:42px;border-radius:11px;font-size:13px;font-weight:600;cursor:pointer}
+ #mobile-nav a[aria-current],#mobile-nav button[aria-current]{color:var(--lp-rust);background:var(--lp-peachy, #faece4)}
  .wrap :is(.grid,.empty,.panel,.token-bar){scroll-margin-block:16px 100px}
- body .wrap{padding-bottom:calc(32px + env(safe-area-inset-bottom))}
- body .grid .card .btn-enter{background:var(--lp-oat);color:var(--lp-ink)}
- body .grid .card:nth-child(1 of :not(.offline,.self-host)) .btn-enter{background:#ae472a;color:white}
+ body .wrap{padding-bottom:12px}
 }
 </style>
 """
@@ -93,6 +102,7 @@ UI_BODY = """
 <button autofocus value="no"></button><button value="yes"></button></form></dialog>
 <script>
 const rootEl=document.documentElement;
+if(window.LumiNoxeAndroid)rootEl.classList.add("lp-apk");
 const words=({"zh-CN":["取消","确认","明亮","暗色"],"zh-TW":["取消","確認","明亮","暗色"],ja:["キャンセル","確認","ライト","ダーク"]})[rootEl.lang]||["Cancel","Confirm","Light","Dark"];
 const askBox=document.getElementById("ask");
 askBox.querySelectorAll("button").forEach((b,i)=>b.textContent=words[i]);
@@ -115,18 +125,55 @@ function ask(message){
    try { askBox.showModal(); } catch { resolve(window.confirm(message)); }
  });
 }
-const portal=document.querySelector(".token-bar");
+const portalPages={
+ overview:document.getElementById("lp-page-overview"),
+ devices:document.getElementById("lp-page-devices"),
+ settings:document.getElementById("lp-page-settings")
+};
+const hasRealPortalTabs=!!(portalPages.overview && portalPages.devices && portalPages.settings);
+window.__LP_SET_PORTAL_TAB__=function(tabKey){
+ if(!hasRealPortalTabs)return false;
+ const key=(tabKey==="devices"||tabKey==="settings")?tabKey:"overview";
+ Object.entries(portalPages).forEach(([k,el])=>{
+   if(el)el.classList.toggle("lp-tab-active",k===key);
+ });
+ const navEl=document.getElementById("mobile-nav");
+ if(navEl){
+   navEl.querySelectorAll("[data-tab]").forEach(btn=>{
+     if(btn.dataset.tab===key)btn.setAttribute("aria-current","location");
+     else btn.removeAttribute("aria-current");
+   });
+ }
+ try{window.scrollTo(0,0)}catch(_){}
+ return true;
+};
 const panels=Array.from(document.querySelectorAll(".wrap .panel"));
-if(portal || panels.length>=2){
+if(hasRealPortalTabs){
+ if(!window.LumiNoxeAndroid){
+   const nav=document.createElement("nav");
+   nav.id="mobile-nav";
+   const tabLabels=window.__LP_TAB_LABELS__||(["zh-CN","zh-TW"].includes(rootEl.lang)?["概览","设备","设置"]:(rootEl.lang==="ja"?["概要","端末","設定"]:["Overview","Devices","Settings"]));
+   [["overview",tabLabels[0]],["devices",tabLabels[1]],["settings",tabLabels[2]]].forEach(([key,lbl],idx)=>{
+     const b=document.createElement("button");
+     b.type="button";
+     b.dataset.tab=key;
+     b.textContent=lbl;
+     if(idx===0)b.setAttribute("aria-current","location");
+     b.onclick=()=>window.__LP_SET_PORTAL_TAB__(key);
+     nav.append(b);
+   });
+   document.body.append(nav);
+ }
+}else if(panels.length>=2){
  const nav=document.createElement("nav");
  nav.id="mobile-nav";
- const targets=[document.querySelector("header"),...(portal?[document.querySelector(".grid,.empty"),portal]:panels)].filter(Boolean);
- const names=({"zh-CN":["概览","设备","令牌"],"zh-TW":["概覽","裝置","權杖"],ja:["概要","端末","トークン"]})[rootEl.lang]||["Overview","Devices","Token"];
+ const targets=[document.querySelector("header"),...panels].filter(Boolean);
+ const names=({"zh-CN":["概览","设备","设置"],"zh-TW":["概覽","裝置","設定"],ja:["概要","端末","設定"]})[rootEl.lang]||["Overview","Devices","Settings"];
  targets.forEach((target,i)=>{
    const a=document.createElement("a");
    target.id ||= "section-"+i;
    a.href="#"+target.id;
-   const heading=(i>0 && !portal) ? (target.querySelector("h2,h3")?.textContent||"").trim() : "";
+   const heading=(i>0) ? (target.querySelector("h2,h3")?.textContent||"").trim() : "";
    a.textContent=heading ? (heading.length>8 ? heading.slice(0,8) : heading) : (names[i]||("Section "+(i+1)));
    if(!i)a.setAttribute("aria-current","location");
    a.onclick=()=>{
@@ -142,10 +189,21 @@ theme.type="button";theme.id="theme";
 function paintTheme(){theme.textContent=rootEl.dataset.theme==="dark"?"☀ "+words[2]:"☾ "+words[3]}
 theme.onclick=()=>{setTheme(rootEl.dataset.theme==="dark"?"light":"dark");paintTheme()};
 paintTheme();
-const langBox=document.querySelector(".lang-wrap");
-if(langBox?.classList.contains("fixed-tr"))langBox.prepend(theme);
-else if(langBox)langBox.before(theme);
-else document.body.prepend(theme);
+window.__LP_PORTAL_ACTIONS__={
+ toggleTheme:()=>{theme.click();return rootEl.dataset.theme==="dark"},
+ isDark:()=>rootEl.dataset.theme==="dark",
+ logout:()=>{const f=document.querySelector('form[action$="/logout"]');if(f)f.requestSubmit?f.requestSubmit():f.submit();},
+ hasAdmin:()=>!!document.querySelector('a[href="/admin"]')
+};
+const themeSlot=document.getElementById("lp-settings-theme-slot");
+if(themeSlot && (window.LumiNoxeAndroid || matchMedia("(max-width:760px)").matches)){
+ themeSlot.append(theme);
+}else{
+ const langBox=document.querySelector(".lang-wrap");
+ if(langBox?.classList.contains("fixed-tr"))langBox.prepend(theme);
+ else if(langBox)langBox.before(theme);
+ else document.body.prepend(theme);
+}
 document.addEventListener("submit",async e=>{
  const form=e.target;
  if(form===askBox.querySelector("form"))return;
@@ -756,21 +814,32 @@ def render_portal(
             enter_btn = (
                 f'<a class="btn-enter" href="{href}">{html.escape(tr(lang, "portal_enter"))}</a>'
                 f'<a class="btn-lan" href="{lan_url}" data-lan-url="{lan_url}" data-lan-ip="{lan_ip}" data-same-lan="{same_lan}" target="_blank" rel="noopener">{html.escape(tr(lang, "portal_enter_lan"))}</a>'
+                f'<a class="btn-relay" href="{href}?lp_relay=1">{html.escape(tr(lang, "portal_enter_relay"))}</a>'
             )
         else:
             enter_btn = f'<a class="btn-enter disabled" aria-disabled="true">{html.escape(tr(lang, "portal_dev_offline"))}</a>'
         cards_html.append(f"""
         <div class="{card_cls}" data-node-id="{nid}" data-bridge-port="{bridge_port}">
           <div class="card-top">
-            <div class="card-badges" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <div class="card-badges" style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
               <span class="dot {badge_cls}">● {badge_txt}</span>
               {ver_badge}
               {self_badge}
             </div>
-            <button class="btn-del" type="button" title="{html.escape(tr(lang, "portal_remove_title"))}" data-id="{nid}" data-name="{name}" onclick="runOnce(this,()=>delNode(this))">{html.escape(tr(lang, "portal_remove"))}</button>
+            <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+              <button class="btn-rename" type="button" onclick="toggleRename('{nid}')">{html.escape(tr(lang, "portal_rename"))}</button>
+              <button class="btn-del" type="button" title="{html.escape(tr(lang, "portal_remove_title"))}" data-id="{nid}" data-name="{name}" onclick="runOnce(this,()=>delNode(this))">{html.escape(tr(lang, "portal_remove"))}</button>
+            </div>
           </div>
-          <div class="name"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M12 17v4m-5 0h10"/></svg>{name}</div>
-          <div class="meta">{html.escape(tr(lang, "portal_node_meta", nid=nid))}</div>
+          <div class="name"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M12 17v4m-5 0h10"/></svg><span id="lp-node-name-{nid}">{name}</span></div>
+          <div class="rename-box" id="lp-rename-box-{nid}">
+            <input type="text" id="lp-rename-inp-{nid}" value="{name}" maxlength="48">
+            <div class="rename-btns">
+              <button type="button" class="btn-sm btn-save-name" onclick="saveRename(this,'{nid}')">{html.escape(tr(lang, "portal_rename_save"))}</button>
+              <button type="button" class="btn-sm" onclick="toggleRename('{nid}', false)">{html.escape(tr(lang, "portal_rename_cancel"))}</button>
+            </div>
+          </div>
+          <div class="meta id-chip">ID: {nid}</div>
           <div class="meta">{html.escape(tr(lang, "portal_last_seen", seen=seen))}</div>
           <div class="card-actions">{enter_btn}</div>
         </div>""")
@@ -870,26 +939,45 @@ def render_portal(
   .card.self-host {{ border-color: rgba(192,72,53,.45); }}
   .btn-enter.self-blocked {{ cursor: not-allowed; background: #f9ece4; border: 1px solid #e9c7bc; color: #992f29; }}
   .card.self-host .btn-lan {{ display: none !important; }}
+  .btn-rename {{
+    background: var(--lp-oat); border: 1px solid var(--lp-line); color: var(--lp-ink);
+    border-radius: 7px; cursor: pointer; font-size: 11px; padding: 2px 7px; font-weight: 600;
+  }}
+  .btn-rename:hover {{ border-color: var(--lp-clay); color: var(--lp-rust); }}
+  .rename-box {{ display: none; flex-direction: column; gap: 6px; padding: 8px; background: var(--lp-oat); border-radius: 9px; border: 1px solid var(--lp-line); }}
+  .rename-box.open {{ display: flex; }}
+  .rename-box input {{ width: 100%; box-sizing: border-box; padding: 5px 8px; border-radius: 7px; border: 1px solid var(--lp-line); background: var(--lp-card); color: var(--lp-ink); font-size: 12px; }}
+  .rename-btns {{ display: flex; gap: 6px; }}
+  .btn-save-name {{ background: #d97757 !important; color: #fffefa !important; border-color: #d97757 !important; }}
+  .id-chip {{ font-family: ui-monospace, Consolas, monospace; background: var(--lp-oat); padding: 2px 7px; border-radius: 6px; display: inline-block; align-self: flex-start; }}
   .btn-del {{ background: transparent; border: 0; color: var(--lp-muted); cursor: pointer; font-size: 12px; padding: 2px 6px; }}
   .btn-del:hover {{ color: #992f29; }}
-  .name {{ font-size: 19px; font-weight: 700; margin-top: 4px; word-break: break-word; }}
+  .name {{ font-size: 18px; font-weight: 700; margin-top: 2px; word-break: break-word; display: flex; align-items: center; gap: 6px; }}
+  .name svg {{ width: 16px; height: 16px; flex-shrink: 0; }}
   .meta {{ font-size: 12px; color: var(--lp-muted); }}
-  .card-actions {{ margin-top: 10px; display: flex; flex-direction: row; align-items: stretch; gap: 8px; }}
-  .btn-enter {{
-    flex: 1 1 auto; display: flex; align-items: center; justify-content: center;
-    text-align: center; padding: 10px 12px; border-radius: 10px;
-    background: var(--lp-rust); color: #fff; text-decoration: none; font-weight: 600; font-size: 14px;
+  .card-actions {{ margin-top: 8px; display: flex; flex-direction: row; flex-wrap: wrap; align-items: stretch; gap: 7px; }}
+  .btn-enter, .btn-lan {{
+    flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center;
+    text-align: center; padding: 8px 10px; border-radius: 9px;
+    background: #d97757; color: #fffefa; text-decoration: none; font-weight: 700; font-size: 13px; border: 0;
   }}
-  .btn-enter:hover {{ background: #923f28; }}
-  .btn-enter.disabled {{ background: var(--lp-oat); color: var(--lp-muted); }}
-  .btn-lan {{
-    display: none; flex: 0 0 auto; align-items: center; justify-content: center;
-    text-align: center; padding: 7px 11px; border-radius: 10px;
-    background: var(--lp-card); border: 1px solid var(--lp-line); color: #923f28;
-    text-decoration: none; font-weight: 600; font-size: 12px; white-space: nowrap;
-  }}
+  .btn-enter:hover, .btn-lan:hover {{ background: #c86747; color: #fffefa; }}
+  .btn-lan {{ display: none; }}
   .btn-lan.show {{ display: inline-flex; }}
-  .btn-lan:hover {{ background: var(--lp-oat); border-color: #923f28; color: #923f28; }}
+  .btn-relay {{
+    flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center;
+    text-align: center; padding: 8px 10px; border-radius: 9px;
+    background: #8f6450; color: #fffefa; text-decoration: none; font-weight: 600; font-size: 12.5px; border: 0;
+  }}
+  .btn-relay:hover {{ background: #7a5442; color: #fffefa; }}
+  .btn-enter.disabled {{ background: #8e8981; color: #fffefa; pointer-events: none; }}
+  .btn-enter.self-blocked {{ cursor: not-allowed; background: #fcecea; border: 1px solid #e8b9b3; color: #9f3d31; }}
+  .card.self-host .btn-lan, .card.self-host .btn-relay {{ display: none !important; }}
+  .settings-card {{
+    background: var(--lp-card); border: 1px solid var(--lp-line); border-radius: 14px;
+    padding: 16px; display: flex; flex-direction: column; gap: 12px;
+  }}
+  .settings-row {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
   .empty {{
     text-align: center; padding: 52px 20px; background: var(--lp-card);
     border: 1px dashed var(--lp-line); border-radius: 16px;
@@ -902,38 +990,94 @@ def render_portal(
 </head>
 <body>
   <div class="wrap">
-    <header>
-      <div>
-        <h1>{safe_title}</h1>
-        <div class="stats">{tr(lang, "portal_stats", user=uname, total=len(nodes), online=online_cnt)}</div>
+    <div id="lp-page-overview" class="lp-tab-page lp-tab-active">
+      <div class="token-bar">
+        <div class="token-left">
+          {html.escape(tr(lang, "portal_tok_lbl"))}
+          <span class="token-val">{tok_preview}</span>
+        </div>
+        <div>
+          <button type="button" class="btn-sm danger" onclick="runOnce(this,()=>resetTok())">{html.escape(tr(lang, "portal_tok_reset_btn"))}</button>
+        </div>
       </div>
-      <div class="hdr-actions">
-        {admin_btn}
-        <a class="btn-ghost" href="/">{html.escape(tr(lang, "portal_refresh"))}</a>
-        <details><summary title="{html.escape(tr(lang, 'portal_logout'))}">⋯</summary>
-        <form method="post" action="/lp-auth/logout" style="margin:0">
-          <button class="btn-ghost" type="submit">{html.escape(tr(lang, "portal_logout"))}</button>
-        </form></details>
-        {render_lang_switcher(lang, fixed=False)}
-      </div>
-    </header>
 
-    <div class="token-bar">
-      <div class="token-left">
-        {html.escape(tr(lang, "portal_tok_lbl"))}
-        <span class="token-val">{tok_preview}</span>
-      </div>
-      <div>
-        <button type="button" class="btn-sm danger" onclick="runOnce(this,()=>resetTok())">{html.escape(tr(lang, "portal_tok_reset_btn"))}</button>
-      </div>
+      <div id="newTokBox" class="new-secret"></div>
+
+      <header>
+        <div>
+          <h1>{safe_title}</h1>
+          <div class="stats">{tr(lang, "portal_stats", user=uname, total=len(nodes), online=online_cnt)}</div>
+        </div>
+        <div class="hdr-actions">
+          {admin_btn}
+          <a class="btn-ghost" href="/">{html.escape(tr(lang, "portal_refresh"))}</a>
+          <button type="button" class="btn-enter lp-mobile-only" style="flex:0 0 auto;padding:7px 14px;font-size:13px" onclick="window.__LP_SET_PORTAL_TAB__&&window.__LP_SET_PORTAL_TAB__('devices')">{html.escape(tr(lang, "portal_tab_devices"))} ({len(nodes)})</button>
+          <details><summary title="{html.escape(tr(lang, 'portal_logout'))}">⋯</summary>
+          <form method="post" action="/lp-auth/logout" style="margin:0">
+            <button class="btn-ghost" type="submit">{html.escape(tr(lang, "portal_logout"))}</button>
+          </form></details>
+          {render_lang_switcher(lang, fixed=False)}
+        </div>
+      </header>
     </div>
 
-    <div id="newTokBox" class="new-secret"></div>
+    <div id="lp-page-devices" class="lp-tab-page">
+      {grid_body}
+    </div>
 
-    {grid_body}
+    <div id="lp-page-settings" class="lp-tab-page">
+      <div class="settings-card">
+        <div>
+          <h2 style="margin:0 0 4px;font-size:18px">{html.escape(tr(lang, "portal_settings_title"))}</h2>
+          <div class="meta">{html.escape(tr(lang, "portal_settings_sub"))}</div>
+        </div>
+        <div class="settings-row" id="lp-settings-theme-slot"></div>
+        <div class="settings-row">
+          {admin_btn}
+          <a class="btn-ghost" href="/">{html.escape(tr(lang, "portal_refresh"))}</a>
+          <form method="post" action="/lp-auth/logout" style="margin:0">
+            <button class="btn-ghost" type="submit">{html.escape(tr(lang, "portal_logout"))}</button>
+          </form>
+        </div>
+      </div>
+    </div>
   </div>
 <script>
 const L = {js_i18n};
+window.__LP_TAB_LABELS__ = [{json.dumps(tr(lang, "portal_tab_overview"), ensure_ascii=False)}, {json.dumps(tr(lang, "portal_tab_devices"), ensure_ascii=False)}, {json.dumps(tr(lang, "portal_tab_settings"), ensure_ascii=False)}];
+function toggleRename(nid, forceOpen) {{
+  const box = document.getElementById('lp-rename-box-' + nid);
+  if (!box) return;
+  const next = typeof forceOpen === 'boolean' ? forceOpen : !box.classList.contains('open');
+  box.classList.toggle('open', next);
+  if (next) {{
+    const inp = document.getElementById('lp-rename-inp-' + nid);
+    if (inp) {{ inp.focus(); inp.select?.(); }}
+  }}
+}}
+async function saveRename(btn, nid) {{
+  const inp = document.getElementById('lp-rename-inp-' + nid);
+  const name = (inp?.value || '').trim();
+  if (!name) return;
+  btn.disabled = true;
+  try {{
+    const r = await fetch('/lp-api/nodes/' + encodeURIComponent(nid) + '/rename', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ display_name: name }})
+    }});
+    if (r.ok) {{
+      const d = await r.json();
+      const lbl = document.getElementById('lp-node-name-' + nid);
+      if (lbl && d.display_name) lbl.textContent = d.display_name;
+      toggleRename(nid, false);
+    }} else {{
+      alert('Rename failed: HTTP ' + r.status);
+    }}
+  }} finally {{
+    btn.disabled = false;
+  }}
+}}
 async function copyText(t) {{
   try {{ await navigator.clipboard.writeText(t); alert(L.copied); }}
   catch(e) {{ prompt(L.fallback, t); }}

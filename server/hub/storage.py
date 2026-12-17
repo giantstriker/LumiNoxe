@@ -635,7 +635,7 @@ class HubStore:
 
             if existing_id:
                 node = self._nodes[existing_id]
-                if display_name:
+                if display_name and not node.get("custom_name"):
                     node["display_name"] = display_name
                 node["updated_at"] = now_str
                 if ip:
@@ -667,6 +667,20 @@ class HubStore:
 
     def all_nodes(self) -> list[dict[str, Any]]:
         return [dict(n) for n in self._nodes.values()]
+
+    async def rename_node_for_user(self, node_id: str, owner: str, display_name: str) -> dict[str, Any] | None:
+        clean = (display_name or "").strip()[:48]
+        if not clean:
+            return None
+        async with self._lock:
+            n = self._nodes.get(node_id)
+            if not n or n.get("owner") != owner:
+                return None
+            n["display_name"] = clean
+            n["custom_name"] = True
+            n["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            self._save_json(self._nodes_path, self._nodes)
+            return dict(n)
 
     async def delete_node_for_user(self, node_id: str, owner: str) -> bool:
         async with self._lock:

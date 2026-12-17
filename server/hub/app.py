@@ -1443,6 +1443,34 @@ async def handle_reset_my_token(request: web.Request) -> web.Response:
     return web.json_response({"join_token": new_tok})
 
 
+async def handle_rename_node(request: web.Request) -> web.Response:
+    u = current_user(request)
+    if not u:
+        return web.json_response({"error": "unauthorized"}, status=401)
+    nid = request.match_info["node_id"]
+    store: HubStore = request.app["store"]
+    node = store.get_node(nid)
+    if not node:
+        return web.json_response({"error": "not_found"}, status=404)
+    if node.get("owner") != u["username"]:
+        return web.json_response({"error": "forbidden"}, status=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid_json"}, status=400)
+    clean_name = str((body or {}).get("display_name") or "").strip()[:48]
+    if not clean_name:
+        return web.json_response({"error": "name_required"}, status=400)
+    updated = await store.rename_node_for_user(nid, u["username"], clean_name)
+    if not updated:
+        return web.json_response({"error": "rename_failed"}, status=400)
+    tunnels: dict[str, TunnelSession] = request.app["tunnels"]
+    live = tunnels.get(nid)
+    if live and not live.closed and live.owner == u["username"]:
+        live.display_name = clean_name
+    return web.json_response({"ok": True, "node_id": nid, "display_name": clean_name})
+
+
 async def handle_delete_node(request: web.Request) -> web.Response:
     u = current_user(request)
     if not u:
@@ -4774,6 +4802,7 @@ def create_app() -> web.Application:
     app.router.add_post("/lp-api/register", handle_register_node)
     app.router.add_post("/lp-api/sync-password", handle_sync_password)
     app.router.add_post("/lp-api/me/reset-token", handle_reset_my_token)
+    app.router.add_post("/lp-api/nodes/{node_id}/rename", handle_rename_node)
     app.router.add_post("/lp-api/nodes/{node_id}/delete", handle_delete_node)
     app.router.add_get("/lp-api/nodes/{node_id}/lan-info", handle_node_lan_info)
     app.router.add_post("/lp-api/nodes/{node_id}/p2p-coordinate", handle_node_p2p_coordinate_post)

@@ -1,23 +1,17 @@
 package com.luminoxe.mobile
 
+import com.luminoxe.mobile.ui.WarmPalette
+import com.luminoxe.mobile.ui.WarmUiKit
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.ActivityInfo
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
-import android.text.InputType
-import android.text.TextUtils
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -32,11 +26,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
@@ -50,33 +41,20 @@ class MainActivity : Activity() {
         private const val KEY_ORIENT_PREF = "orient_pref" // "auto" | "landscape" | "portrait"
     }
 
-    private object Palette {
-        val PAPER = Color.parseColor("#F9F8F5")
-        val OAT = Color.parseColor("#F0EEE6")
-        val CARD = Color.parseColor("#FFFEFA")
-        val LINE = Color.parseColor("#E5E3DB")
-        val INK = Color.parseColor("#292824")
-        val MUTED = Color.parseColor("#706E65")
-        val CLAY = Color.parseColor("#D97757")
-        val RUST = Color.parseColor("#AD4F32")
-        val PEACH = Color.parseColor("#FAECE4")
-        val GREEN = Color.parseColor("#34684F")
-        val SAGE = Color.parseColor("#E6EFE7")
-        val RED = Color.parseColor("#9F3D31")
-        val RED_BG = Color.parseColor("#FCECEA")
-        val RED_BORDER = Color.parseColor("#E8B9B3")
-        val WHITE = Color.parseColor("#FFFEFA")
-    }
-
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var gyroManager: ControllerGyroManager
     private lateinit var p2pHelper: MobileP2PHelper
+    private lateinit var bottomTabBar: LinearLayout
+    private lateinit var paintBottomTabs: (String) -> Unit
+    private lateinit var settingsHandle: WarmUiKit.SettingsPageHandle
+    private var inStreamReturnBtn: LinearLayout? = null
+    private var currentTabKey = "overview"
+    private var pendingPortalTab: String? = null
     private var customFullscreenView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var streamLandscapeActive = false
     private var orientPref = "auto"
-    private var quickOverlay: FrameLayout? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,60 +66,35 @@ class MainActivity : Activity() {
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
 
+        orientPref = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ORIENT_PREF, "auto") ?: "auto"
+
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
-
-        webView = WebView(this).apply {
-            setBackgroundColor(Color.BLACK)
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        rootContainer.addView(webView)
-
-        // Warm rounded corner pill button matching LumiNoxe Direct mobile UI
-        val menuPill = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            isClickable = true
-            isFocusable = true
-            background = GradientDrawable().apply {
-                cornerRadius = dp(99).toFloat()
-                setColor(Color.argb(218, 255, 254, 250))
-                setStroke(dp(1).coerceAtLeast(1), Color.argb(220, 229, 227, 219))
-            }
-            setPadding(dp(10), dp(6), dp(12), dp(6))
-            elevation = dp(3).toFloat()
-            val sunMark = ImageView(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_sunshine_sun)
-                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(5) }
-            }
-            val label = TextView(this@MainActivity).apply {
-                text = "菜单"
-                textSize = 12f
-                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-                setTextColor(Palette.INK)
-            }
-            addView(sunMark)
-            addView(label)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
-            ).apply {
-                topMargin = dp(10)
-                rightMargin = dp(10)
-            }
-            setOnClickListener { showQuickMenu() }
+        val contentSlot = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
         }
-        rootContainer.addView(menuPill)
-        setContentView(rootContainer)
-        orientPref = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_ORIENT_PREF, "auto") ?: "auto"
-        applyOrientationPolicy()
-        applyImmersiveFullscreen()
+
+        webView = WebView(this).apply {
+            setBackgroundColor(WarmPalette.PAPER)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        contentSlot.addView(webView)
 
         gyroManager = ControllerGyroManager(this) { gx, gy, gz, ax, ay, az, kind, srcTag, devName ->
             val js = buildString(256) {
@@ -169,17 +122,173 @@ class MainActivity : Activity() {
                     val q = JSONObject.quote(nid)
                     val js = "(function(id){window.__LP_LOCAL_HELPER_NODE_ID__=id;var fr=document.getElementById('lp-stream-host-frame');try{if(fr&&fr.contentWindow)fr.contentWindow.__LP_LOCAL_HELPER_NODE_ID__=id;}catch(_){}})($q);"
                     webView.evaluateJavascript(js, null)
+                    if (currentTabKey == "settings" && ::settingsHandle.isInitialized) {
+                        settingsHandle.refresh()
+                    }
                 }
             }
         }
 
+        settingsHandle = WarmUiKit.buildUnifiedSettingsPage(
+            this,
+            WarmUiKit.SettingsConfig(
+                title = "设置与诊断",
+                subtitle = "LumiNoxe Mobile · 控制端与本地诊断",
+                getOrientPref = { orientPref },
+                onSetOrientPref = { next ->
+                    orientPref = next
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putString(KEY_ORIENT_PREF, orientPref).apply()
+                    applyOrientationPolicy()
+                    applyImmersiveFullscreen()
+                },
+                onReloadPage = {
+                    switchTab("overview")
+                    webView.reload()
+                },
+                urlConfig = WarmUiKit.UrlConfig(
+                    getSavedUrl = { getSavedUrl() },
+                    onSaveAndConnect = { raw ->
+                        val url = normalizeUrl(raw)
+                        if (url.isNotEmpty()) {
+                            saveUrl(url)
+                            pendingPortalTab = "overview"
+                            switchTab("overview")
+                            webView.loadUrl(url)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                ),
+                buildExtraCards = { col ->
+                    val backCard = WarmUiKit.sectionCard(this)
+                    backCard.addView(TextView(this).apply {
+                        text = "当前串流会话"
+                        textSize = 14.5f
+                        setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                        setTextColor(WarmPalette.INK)
+                        setPadding(0, 0, 0, dp(8))
+                    })
+                    backCard.addView(WarmUiKit.actionButton(
+                        this, R.drawable.ic_screen, "返回串流画面", "回到正在游玩的串流界面", primary = true
+                    ) {
+                        settingsHandle.rootView.visibility = View.GONE
+                    }.first)
+                    backCard.addView(WarmUiKit.actionButton(
+                        this, R.drawable.ic_pc_host, "回到控制大厅", "结束当前画面浏览并返回设备列表"
+                    ) {
+                        val u = getSavedUrl()
+                        setStreamLandscape(false)
+                        if (u.isNotEmpty()) webView.loadUrl(u)
+                        switchTab("devices")
+                    }.first)
+                    backCard.visibility = View.GONE
+                    inStreamReturnBtn = backCard
+                    col.addView(backCard)
+
+                    val webCard = WarmUiKit.sectionCard(this)
+                    webCard.addView(TextView(this).apply {
+                        text = "门户外观与账号"
+                        textSize = 14.5f
+                        setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                        setTextColor(WarmPalette.INK)
+                        setPadding(0, 0, 0, dp(8))
+                    })
+                    webCard.addView(WarmUiKit.actionButton(
+                        this, R.drawable.ic_refresh, "切换明暗主题", "同步切换门户网页明亮 / 暗色模式"
+                    ) {
+                        webView.evaluateJavascript("window.__LP_PORTAL_ACTIONS__&&window.__LP_PORTAL_ACTIONS__.toggleTheme()", null)
+                    }.first)
+                    webCard.addView(WarmUiKit.actionButton(
+                        this, R.drawable.ic_exit, "退出登录账号", "注销当前网页登录会话", danger = true
+                    ) {
+                        switchTab("overview")
+                        webView.evaluateJavascript("window.__LP_PORTAL_ACTIONS__&&window.__LP_PORTAL_ACTIONS__.logout()", null)
+                    }.first)
+                    col.addView(webCard)
+                    val refreshExtra: () -> Unit = {
+                        inStreamReturnBtn?.visibility = if (streamLandscapeActive) View.VISIBLE else View.GONE
+                    }
+                    refreshExtra
+                },
+                p2pProvider = WarmUiKit.P2pProvider(
+                    isConnected = { p2pHelper.connected },
+                    getNatLabel = { p2pHelper.natLabel },
+                    getStatusJson = { p2pHelper.getStatusJson() },
+                    onReconnect = {
+                        val curUrl = webView.url ?: getSavedUrl()
+                        val ck = try { CookieManager.getInstance().getCookie(curUrl) ?: "" } catch (_: Throwable) { "" }
+                        if (curUrl.isNotEmpty() && ck.contains("lp_portal_session=")) {
+                            p2pHelper.connectOrUpdate(curUrl, ck)
+                            Toast.makeText(this, "已触发打洞助手重连", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this, "请先在网页端完成登录", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ),
+                gyroProvider = WarmUiKit.GyroProvider(
+                    getStatusJson = { gyroManager.getStatusJson() },
+                    onRescan = { gyroManager.start() }
+                ),
+                onExitApp = { finish() }
+            )
+        )
+        settingsHandle.rootView.visibility = View.GONE
+        contentSlot.addView(settingsHandle.rootView)
+
+        val (bar, painter) = WarmUiKit.buildBottomTabBar(
+            this,
+            listOf(
+                WarmUiKit.TabSpec("overview", "概览", R.drawable.ic_sunshine_sun),
+                WarmUiKit.TabSpec("devices", "设备", R.drawable.ic_screen),
+                WarmUiKit.TabSpec("settings", "设置", R.drawable.ic_settings)
+            ),
+            initialKey = "overview",
+            onSelect = { key -> switchTab(key) }
+        )
+        bottomTabBar = bar
+        paintBottomTabs = painter
+
+        shell.addView(contentSlot)
+        shell.addView(bottomTabBar)
+        rootContainer.addView(shell)
+        setContentView(rootContainer)
+
+        applyOrientationPolicy()
+        applyImmersiveFullscreen()
         configureWebView()
 
         val savedUrl = getSavedUrl()
         if (savedUrl.isBlank()) {
-            showWelcomeAndUrlPrompt(firstRun = true)
+            switchTab("settings")
         } else {
+            switchTab("overview")
             webView.loadUrl(savedUrl)
+        }
+    }
+
+    private fun switchTab(key: String) {
+        currentTabKey = key
+        paintBottomTabs(key)
+        if (key == "settings") {
+            settingsHandle.refresh()
+            settingsHandle.rootView.visibility = View.VISIBLE
+            settingsHandle.rootView.bringToFront()
+        } else {
+            settingsHandle.rootView.visibility = View.GONE
+            val js = "window.__LP_SET_PORTAL_TAB__ && window.__LP_SET_PORTAL_TAB__(${JSONObject.quote(key)})"
+            webView.evaluateJavascript(js) { res ->
+                // If user navigated to /admin or a non-portal page and tapped 概览/设备, return to Portal root
+                if (res != "true") {
+                    val saved = getSavedUrl()
+                    val cur = webView.url ?: ""
+                    if (saved.isNotEmpty() && !cur.contains("/lp-auth/login") && !cur.contains("/setup")) {
+                        pendingPortalTab = key
+                        webView.loadUrl(saved)
+                    }
+                }
+            }
         }
     }
 
@@ -225,6 +334,13 @@ class MainActivity : Activity() {
                 val u = (url ?: "").lowercase(Locale.US)
                 if (u.contains("/stream") || u.contains("stream.html")) {
                     setStreamLandscape(true)
+                } else {
+                    setStreamLandscape(false)
+                    val tabToApply = pendingPortalTab ?: if (currentTabKey != "settings") currentTabKey else null
+                    pendingPortalTab = null
+                    if (tabToApply != null) {
+                        view?.evaluateJavascript("window.__LP_SET_PORTAL_TAB__&&window.__LP_SET_PORTAL_TAB__(${JSONObject.quote(tabToApply)})", null)
+                    }
                 }
             }
 
@@ -233,6 +349,13 @@ class MainActivity : Activity() {
                 val u = (url ?: "").lowercase(Locale.US)
                 if (u.contains("/stream") || u.contains("stream.html")) {
                     setStreamLandscape(true)
+                } else {
+                    setStreamLandscape(false)
+                    val tabToApply = pendingPortalTab ?: if (currentTabKey != "settings") currentTabKey else null
+                    pendingPortalTab = null
+                    if (tabToApply != null) {
+                        view?.evaluateJavascript("window.__LP_SET_PORTAL_TAB__&&window.__LP_SET_PORTAL_TAB__(${JSONObject.quote(tabToApply)})", null)
+                    }
                 }
             }
 
@@ -389,6 +512,12 @@ class MainActivity : Activity() {
 
     private fun setStreamLandscape(active: Boolean) {
         streamLandscapeActive = active
+        if (::bottomTabBar.isInitialized) {
+            bottomTabBar.visibility = if (active || customFullscreenView != null) View.GONE else View.VISIBLE
+        }
+        if (::settingsHandle.isInitialized && active) {
+            settingsHandle.rootView.visibility = View.GONE
+        }
         applyOrientationPolicy()
         applyImmersiveFullscreen()
     }
@@ -444,7 +573,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun openSettings() {
-            runOnUiThread { showQuickMenu() }
+            runOnUiThread { switchTab("settings") }
         }
     }
 
@@ -478,394 +607,6 @@ class MainActivity : Activity() {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(KEY_URL, url).apply()
     }
 
-    private fun dismissQuickOverlay() {
-        quickOverlay?.let { v -> (v.parent as? ViewGroup)?.removeView(v) }
-        quickOverlay = null
-    }
-
-    private fun warmBox(fill: Int, stroke: Int = 0, radiusDp: Int = 14): GradientDrawable {
-        return GradientDrawable().apply {
-            cornerRadius = dp(radiusDp).toFloat()
-            setColor(fill)
-            if (stroke != 0) setStroke(dp(1).coerceAtLeast(1), stroke)
-        }
-    }
-
-    private fun warmButton(
-        iconRes: Int,
-        title: String,
-        sub: String = "",
-        primary: Boolean = false,
-        danger: Boolean = false,
-        active: Boolean = false,
-        onClick: () -> Unit
-    ): LinearLayout {
-        val fill = when {
-            primary -> Palette.CLAY
-            active -> Palette.SAGE
-            danger -> Palette.RED_BG
-            else -> Palette.PAPER
-        }
-        val stroke = when {
-            primary -> 0
-            active -> Color.parseColor("#91AC99")
-            danger -> Palette.RED_BORDER
-            else -> Palette.LINE
-        }
-        val fg = when {
-            primary -> Palette.WHITE
-            active -> Palette.GREEN
-            danger -> Palette.RED
-            else -> Palette.INK
-        }
-        val ripple = RippleDrawable(
-            ColorStateList.valueOf(Color.parseColor("#24D97757")),
-            warmBox(fill, stroke, 13),
-            warmBox(Color.WHITE, 0, 13)
-        )
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            isFocusable = true
-            background = ripple
-            elevation = if (primary) dp(2).toFloat() else 0f
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-            setOnClickListener { onClick() }
-            val iv = ImageView(this@MainActivity).apply {
-                setImageResource(iconRes)
-                setColorFilter(fg)
-                layoutParams = LinearLayout.LayoutParams(dp(19), dp(19)).apply { rightMargin = dp(10) }
-            }
-            val col = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val tv = TextView(this@MainActivity).apply {
-                text = title
-                textSize = 14f
-                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-                setTextColor(fg)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            col.addView(tv)
-            if (sub.isNotEmpty()) {
-                col.addView(TextView(this@MainActivity).apply {
-                    text = sub
-                    textSize = 11.5f
-                    setTextColor(if (primary) Color.argb(220, 255, 254, 250) else Palette.MUTED)
-                })
-            }
-            addView(iv)
-            addView(col)
-        }
-    }
-
-    private fun statusBadge(text: String, ok: Boolean, neutral: Boolean = false): TextView {
-        val fill = when {
-            ok -> Palette.SAGE
-            neutral -> Palette.OAT
-            else -> Palette.PEACH
-        }
-        val fg = when {
-            ok -> Palette.GREEN
-            neutral -> Palette.MUTED
-            else -> Palette.RUST
-        }
-        return TextView(this).apply {
-            this.text = text
-            textSize = 11.5f
-            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
-            setTextColor(fg)
-            background = warmBox(fill, 0, 99)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-        }
-    }
-
-    private fun showWarmSheet(
-        titleText: String,
-        subText: String,
-        cancelable: Boolean = true,
-        headerBadge: View? = null,
-        buildBody: (LinearLayout) -> Unit
-    ) {
-        dismissQuickOverlay()
-        val scrim = FrameLayout(this).apply {
-            setBackgroundColor(Color.argb(145, 41, 40, 36))
-            isClickable = true
-            isFocusable = true
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            if (cancelable) {
-                setOnClickListener { dismissQuickOverlay() }
-            }
-        }
-        val scroll = ScrollView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                dp(396).coerceAtMost(resources.displayMetrics.widthPixels - dp(28)),
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
-        }
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            isClickable = true
-            background = warmBox(Palette.CARD, Palette.LINE, 18)
-            setPadding(dp(18), dp(18), dp(18), dp(12))
-            elevation = dp(8).toFloat()
-        }
-        val head = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(12))
-        }
-        head.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_sunshine_sun)
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(8) }
-        })
-        val titleCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        titleCol.addView(TextView(this).apply {
-            text = titleText
-            textSize = 18f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            setTextColor(Palette.INK)
-        })
-        if (subText.isNotEmpty()) {
-            titleCol.addView(TextView(this).apply {
-                text = subText
-                textSize = 11.5f
-                setTextColor(Palette.MUTED)
-            })
-        }
-        head.addView(titleCol)
-        if (headerBadge != null) {
-            head.addView(headerBadge)
-        }
-        card.addView(head)
-        buildBody(card)
-        scroll.addView(card)
-        scrim.addView(scroll)
-        quickOverlay = scrim
-        rootContainer.addView(scrim)
-    }
-
-    private fun copyTextWithToast(label: String, text: String) {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
-        Toast.makeText(this, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun showWelcomeAndUrlPrompt(firstRun: Boolean) {
-        val current = getSavedUrl()
-        val sub = if (firstRun) "首次启动请绑定你的 LumiNoxe Hub 或局域网地址" else "切换远程 HTTPS 或局域网 HTTP 串流入口"
-        showWarmSheet("LumiNoxe 串流地址", sub, cancelable = !firstRun) { body ->
-            body.addView(TextView(this).apply {
-                text = "支持公网 HTTPS 域名或内网 IP:端口（如 192.168.1.100:8091）"
-                textSize = 12.5f
-                setTextColor(Palette.MUTED)
-                setPadding(0, 0, 0, dp(8))
-            })
-            val input = EditText(this).apply {
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-                hint = "https://example.com 或 192.168.1.100:8091"
-                setText(current)
-                setSingleLine(true)
-                setTextColor(Palette.INK)
-                setHintTextColor(Palette.MUTED)
-                textSize = 14f
-                background = warmBox(Palette.PAPER, Palette.LINE, 12)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-            }
-            val errLabel = TextView(this).apply {
-                text = ""
-                textSize = 12f
-                setTextColor(Palette.RED)
-                visibility = View.GONE
-                setPadding(0, 0, 0, dp(8))
-            }
-            body.addView(input)
-            body.addView(errLabel)
-
-            body.addView(warmButton(R.drawable.ic_p2p_bolt, "连接并进入串流", "自动识别 HTTP / HTTPS 协议", primary = true) {
-                val url = normalizeUrl(input.text?.toString() ?: "")
-                if (url.isNotEmpty()) {
-                    saveUrl(url)
-                    dismissQuickOverlay()
-                    webView.loadUrl(url)
-                } else {
-                    errLabel.text = "请输入有效的串流服务器网址"
-                    errLabel.visibility = View.VISIBLE
-                }
-            })
-            if (!firstRun) {
-                body.addView(warmButton(R.drawable.ic_stop, "取消", "") {
-                    dismissQuickOverlay()
-                })
-            }
-        }
-    }
-
-    private fun showQuickMenu() {
-        val orientSub = when (orientPref) {
-            "landscape" -> "当前：始终锁定横屏"
-            "portrait" -> "当前：始终锁定竖屏"
-            else -> "当前：串流自动横屏（推荐）"
-        }
-        val p2pOk = p2pHelper.connected
-        val p2pBadge = statusBadge(
-            if (p2pOk) "● 打洞在线" else "● 待登录",
-            ok = p2pOk
-        )
-        val p2pSub = if (p2pOk) {
-            "协同状态：在线 (${p2pHelper.natLabel})"
-        } else {
-            "协同状态：等待登录会话或点击查看详情"
-        }
-        val savedUrl = getSavedUrl().ifBlank { "未设置地址" }
-        showWarmSheet("LumiNoxe Mobile", "便捷控制与诊断面板", headerBadge = p2pBadge) { body ->
-            body.addView(warmButton(R.drawable.ic_p2p_bolt, "本机 P2P 协同打洞助手", p2pSub, primary = true) {
-                showP2PHelperDiagnostics()
-            })
-            body.addView(warmButton(R.drawable.ic_screen, "屏幕方向设置", orientSub) {
-                showOrientationPicker()
-            })
-            body.addView(warmButton(R.drawable.ic_globe, "切换 LumiNoxe 网址", savedUrl) {
-                showWelcomeAndUrlPrompt(firstRun = false)
-            })
-            body.addView(warmButton(R.drawable.ic_refresh, "强制刷新当前页面", "重新载入主机列表或串流画面") {
-                dismissQuickOverlay()
-                webView.reload()
-            })
-            body.addView(warmButton(R.drawable.ic_gamepad, "外接手柄陀螺仪诊断", "查看 USB / 蓝牙手柄原生六轴传感器状态") {
-                showGyroDiagnostics()
-            })
-            body.addView(warmButton(R.drawable.ic_exit, "退出 LumiNoxe", "断开助手连接并关闭应用", danger = true) {
-                dismissQuickOverlay()
-                finish()
-            })
-            body.addView(warmButton(R.drawable.ic_stop, "返回串流画面", "") {
-                dismissQuickOverlay()
-            })
-        }
-    }
-
-    private fun showP2PHelperDiagnostics() {
-        val raw = p2pHelper.getStatusJson()
-        val pretty = try { JSONObject(raw).toString(2) } catch (_: Throwable) { raw }
-        val badge = statusBadge(
-            if (p2pHelper.connected) "● 已在线 · ${p2pHelper.natLabel}" else "● 未接通",
-            ok = p2pHelper.connected
-        )
-        showWarmSheet("本机 P2P 协同打洞助手", "Native Kotlin NIO 打洞通道状态", headerBadge = badge) { body ->
-            body.addView(TextView(this).apply {
-                text = pretty
-                textSize = 11.5f
-                typeface = Typeface.MONOSPACE
-                setTextColor(Palette.INK)
-                background = warmBox(Palette.PAPER, Palette.LINE, 12)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
-            })
-            body.addView(warmButton(R.drawable.ic_p2p_bolt, "重新连接打洞助手", "复用当前登录 Cookie 刷新协同通道", primary = true) {
-                val curUrl = webView.url ?: getSavedUrl()
-                val ck = try { CookieManager.getInstance().getCookie(curUrl) ?: "" } catch (_: Throwable) { "" }
-                if (curUrl.isNotEmpty() && ck.contains("lp_portal_session=")) {
-                    p2pHelper.connectOrUpdate(curUrl, ck)
-                    Toast.makeText(this, "已触发打洞助手重连", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, "请先在网页端完成登录", Toast.LENGTH_SHORT).show()
-                }
-                showP2PHelperDiagnostics()
-            })
-            body.addView(warmButton(R.drawable.ic_copy, "复制诊断 JSON", "") {
-                copyTextWithToast("p2p_diag", pretty)
-            })
-            body.addView(warmButton(R.drawable.ic_stop, "返回菜单", "") {
-                showQuickMenu()
-            })
-        }
-    }
-
-    private fun showOrientationPicker() {
-        val opts = listOf(
-            "auto" to ("串流/全屏自动横屏（推荐）" to "大厅自适应，进入游戏自动横屏"),
-            "landscape" to ("始终锁定横屏" to "所有页面保持横向显示"),
-            "portrait" to ("始终锁定竖屏" to "所有页面保持纵向显示")
-        )
-        showWarmSheet("屏幕方向设置", "切换后立即生效") { body ->
-            for ((value, descPair) in opts) {
-                val (label, desc) = descPair
-                val active = orientPref == value
-                body.addView(warmButton(
-                    R.drawable.ic_screen,
-                    label,
-                    if (active) "当前已启用 · $desc" else desc,
-                    active = active
-                ) {
-                    orientPref = value
-                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit().putString(KEY_ORIENT_PREF, orientPref).apply()
-                    applyOrientationPolicy()
-                    applyImmersiveFullscreen()
-                    dismissQuickOverlay()
-                })
-            }
-            body.addView(warmButton(R.drawable.ic_stop, "返回菜单", "") {
-                showQuickMenu()
-            })
-        }
-    }
-
-    private fun showGyroDiagnostics() {
-        val raw = gyroManager.getStatusJson()
-        val pretty = try {
-            JSONObject(raw).toString(2)
-        } catch (_: Throwable) {
-            raw
-        }
-        showWarmSheet("外接手柄传感器诊断", "Android 12+ 原生六轴监听") { body ->
-            body.addView(TextView(this).apply {
-                text = pretty
-                textSize = 11.5f
-                typeface = Typeface.MONOSPACE
-                setTextColor(Palette.INK)
-                background = warmBox(Palette.PAPER, Palette.LINE, 12)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
-            })
-            body.addView(warmButton(R.drawable.ic_gamepad, "重新扫描外接手柄", "", primary = true) {
-                gyroManager.start()
-                showGyroDiagnostics()
-            })
-            body.addView(warmButton(R.drawable.ic_copy, "复制传感器状态", "") {
-                copyTextWithToast("gyro_diag", pretty)
-            })
-            body.addView(warmButton(R.drawable.ic_stop, "返回菜单", "") {
-                showQuickMenu()
-            })
-        }
-    }
-
     @Suppress("DEPRECATION")
     private fun applyImmersiveFullscreen() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -894,12 +635,26 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (quickOverlay != null) {
-            dismissQuickOverlay()
+        if (streamLandscapeActive || customFullscreenView != null) {
+            // During active game stream, Back toggles inline Settings/Return panel without dropping the stream
+            if (settingsHandle.rootView.visibility == View.VISIBLE) {
+                settingsHandle.rootView.visibility = View.GONE
+            } else {
+                settingsHandle.refresh()
+                settingsHandle.rootView.visibility = View.VISIBLE
+                settingsHandle.rootView.bringToFront()
+            }
             return
         }
-        // Never let an accidental edge swipe drop an active game stream; open quick menu instead
-        showQuickMenu()
+        if (currentTabKey == "settings") {
+            switchTab("overview")
+            return
+        }
+        if (webView.canGoBack()) {
+            webView.goBack()
+            return
+        }
+        switchTab("settings")
     }
 
     override fun onStart() {
