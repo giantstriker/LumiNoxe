@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 OTA_SCHEMA = 1
-OTA_PATCH_REV = 31
+OTA_PATCH_REV = 32
 
 _MAX_BUNDLE_B64_BYTES = 2 * 1024 * 1024  # 2 MB compressed ceiling (typical ~150 KB)
 _MAX_SINGLE_FILE_BYTES = 512 * 1024

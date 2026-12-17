@@ -15,6 +15,8 @@ a = Analysis(
         'pystray._win32',
         'PIL',
         'PIL.Image',
+        'PIL.ImageDraw',
+        'PIL.ImageTk',
         'tkinter',
         'tkinter.font',
         'tkinter.ttk',

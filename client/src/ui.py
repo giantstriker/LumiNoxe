@@ -11,7 +11,11 @@ except Exception:
     tkfont = None  # Frozen builds predating tkinter.font fallback to Tcl `font measure`
 import webbrowser
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageTk
+try:
+    from PIL import ImageDraw
+except Exception:
+    ImageDraw = None  # Frozen builds predating ImageDraw fallback to pure-Python _RasterDraw
 import pystray
 
 from . import __version__
@@ -77,17 +81,185 @@ def _rounded_pts(x1: float, y1: float, x2: float, y2: float, r: float) -> list[f
     ]
 
 
+class _RasterDraw:
+    """Minimal RGBA rasterizer fallback when frozen PIL builds lack PIL.ImageDraw."""
+
+    def __init__(self, w: int, h: int) -> None:
+        self.w = int(w)
+        self.h = int(h)
+        self.buf = bytearray(self.w * self.h * 4)
+
+    @staticmethod
+    def _rgba(c: str | tuple | None) -> tuple[int, int, int, int] | None:
+        if not c:
+            return None
+        if isinstance(c, tuple):
+            return (c[0], c[1], c[2], c[3] if len(c) > 3 else 255)
+        s = str(c).lstrip("#")
+        if len(s) == 6:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), 255)
+        if len(s) == 8:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), int(s[6:8], 16))
+        return (0, 0, 0, 255)
+
+    def _put(self, x: int, y: int, col: tuple[int, int, int, int]) -> None:
+        if 0 <= x < self.w and 0 <= y < self.h:
+            i = (y * self.w + x) * 4
+            self.buf[i], self.buf[i + 1], self.buf[i + 2], self.buf[i + 3] = col
+
+    def _disk(self, cx: float, cy: float, r: float, col: tuple[int, int, int, int]) -> None:
+        r2 = r * r
+        x0, x1 = max(0, int(cx - r - 1)), min(self.w - 1, int(cx + r + 1))
+        y0, y1 = max(0, int(cy - r - 1)), min(self.h - 1, int(cy + r + 1))
+        for y in range(y0, y1 + 1):
+            dy = (y + 0.5) - cy
+            for x in range(x0, x1 + 1):
+                dx = (x + 0.5) - cx
+                if dx * dx + dy * dy <= r2:
+                    self._put(x, y, col)
+
+    def _seg(self, x0: float, y0: float, x1: float, y1: float, width: float, col: tuple[int, int, int, int]) -> None:
+        r = max(0.75, width / 2.0)
+        r2 = r * r
+        vx, vy = x1 - x0, y1 - y0
+        l2 = vx * vx + vy * vy
+        bx0, bx1 = max(0, int(min(x0, x1) - r - 1)), min(self.w - 1, int(max(x0, x1) + r + 1))
+        by0, by1 = max(0, int(min(y0, y1) - r - 1)), min(self.h - 1, int(max(y0, y1) + r + 1))
+        for y in range(by0, by1 + 1):
+            py = y + 0.5
+            for x in range(bx0, bx1 + 1):
+                px = x + 0.5
+                t = 0.0 if l2 <= 1e-6 else max(0.0, min(1.0, ((px - x0) * vx + (py - y0) * vy) / l2))
+                dx, dy = px - (x0 + t * vx), py - (y0 + t * vy)
+                if dx * dx + dy * dy <= r2:
+                    self._put(x, y, col)
+
+    @staticmethod
+    def _norm_pts(pts) -> list[tuple[float, float]]:
+        if pts and isinstance(pts[0], (int, float)):
+            return [(float(pts[i]), float(pts[i + 1])) for i in range(0, len(pts) - 1, 2)]
+        return [(float(p[0]), float(p[1])) for p in pts]
+
+    def line(self, pts, fill=None, width: float = 1, joint=None) -> None:
+        col = self._rgba(fill)
+        p = self._norm_pts(pts)
+        if not col or len(p) < 2:
+            return
+        for i in range(len(p) - 1):
+            self._seg(p[i][0], p[i][1], p[i + 1][0], p[i + 1][1], width, col)
+
+    def polygon(self, pts, fill=None, outline=None, width: float = 1) -> None:
+        p = self._norm_pts(pts)
+        if len(p) < 3:
+            return
+        fc = self._rgba(fill)
+        if fc:
+            xs = [pt[0] for pt in p]
+            ys = [pt[1] for pt in p]
+            bx0, bx1 = max(0, int(min(xs))), min(self.w - 1, int(max(xs)) + 1)
+            by0, by1 = max(0, int(min(ys))), min(self.h - 1, int(max(ys)) + 1)
+            n = len(p)
+            for y in range(by0, by1 + 1):
+                py = y + 0.5
+                inter: list[float] = []
+                for i in range(n):
+                    ax, ay = p[i]
+                    bx, by = p[(i + 1) % n]
+                    if (ay <= py < by) or (by <= py < ay):
+                        inter.append(ax + (py - ay) * (bx - ax) / (by - ay))
+                inter.sort()
+                for k in range(0, len(inter) - 1, 2):
+                    x_s = max(bx0, int(math.ceil(inter[k] - 0.5)))
+                    x_e = min(bx1, int(math.floor(inter[k + 1] - 0.5)))
+                    for x in range(x_s, x_e + 1):
+                        self._put(x, y, fc)
+        oc = self._rgba(outline)
+        if oc:
+            for i in range(len(p)):
+                a, b = p[i], p[(i + 1) % len(p)]
+                self._seg(a[0], a[1], b[0], b[1], width, oc)
+
+    def ellipse(self, box, fill=None, outline=None, width: float = 1) -> None:
+        x0, y0, x1, y1 = [float(v) for v in box]
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        rx, ry = max(0.5, (x1 - x0) / 2.0), max(0.5, (y1 - y0) / 2.0)
+        fc, oc = self._rgba(fill), self._rgba(outline)
+        w = max(1.0, float(width))
+        irx, iry = max(0.1, rx - w), max(0.1, ry - w)
+        bx0, bx1 = max(0, int(x0 - 1)), min(self.w - 1, int(x1 + 1))
+        by0, by1 = max(0, int(y0 - 1)), min(self.h - 1, int(y1 + 1))
+        for y in range(by0, by1 + 1):
+            dy = (y + 0.5) - cy
+            for x in range(bx0, bx1 + 1):
+                dx = (x + 0.5) - cx
+                d_out = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry)
+                if d_out <= 1.0:
+                    in_hole = (dx * dx) / (irx * irx) + (dy * dy) / (iry * iry) < 1.0
+                    if oc and not in_hole:
+                        self._put(x, y, oc)
+                    elif fc:
+                        self._put(x, y, fc)
+
+    def rectangle(self, box, fill=None, outline=None, width: float = 1) -> None:
+        self.rounded_rectangle(box, radius=0, fill=fill, outline=outline, width=width)
+
+    def rounded_rectangle(self, box, radius: float = 0, fill=None, outline=None, width: float = 1) -> None:
+        x0, y0, x1, y1 = [float(v) for v in box]
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        hw, hh = max(0.5, (x1 - x0) / 2.0), max(0.5, (y1 - y0) / 2.0)
+        r = max(0.0, min(float(radius), hw, hh))
+        fc, oc = self._rgba(fill), self._rgba(outline)
+        w = max(1.0, float(width))
+        bx0, bx1 = max(0, int(x0 - 1)), min(self.w - 1, int(x1 + 1))
+        by0, by1 = max(0, int(y0 - 1)), min(self.h - 1, int(y1 + 1))
+        for y in range(by0, by1 + 1):
+            ay = abs((y + 0.5) - cy)
+            for x in range(bx0, bx1 + 1):
+                ax = abs((x + 0.5) - cx)
+                qx, qy = ax - (hw - r), ay - (hh - r)
+                sd = math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - r
+                if sd <= 0.0:
+                    if oc and sd > -w:
+                        self._put(x, y, oc)
+                    elif fc:
+                        self._put(x, y, fc)
+
+    def arc(self, box, start: float = 0, end: float = 360, fill=None, width: float = 1) -> None:
+        col = self._rgba(fill)
+        if not col:
+            return
+        x0, y0, x1, y1 = [float(v) for v in box]
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        rx, ry = max(1.0, (x1 - x0) / 2.0 - width / 2.0), max(1.0, (y1 - y0) / 2.0 - width / 2.0)
+        a, b = float(start), float(end)
+        if b < a:
+            b += 360.0
+        steps = max(24, int((b - a) / 5.0))
+        pts = []
+        for i in range(steps + 1):
+            ang = math.radians(a + (b - a) * i / steps)
+            pts.append((cx + math.cos(ang) * rx, cy + math.sin(ang) * ry))
+        self.line(pts, fill=col, width=width)
+
+
 def _make_icons() -> dict[str, ImageTk.PhotoImage]:
     """Render 4x supersampled Sunshine & vector UI icons matching LumiNoxe Direct."""
     out: dict[str, ImageTk.PhotoImage] = {}
+    lanczos = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
 
     def build(size: int, fn) -> ImageTk.PhotoImage:
         scale = 4
-        img = Image.new("RGBA", (size * scale, size * scale), (0, 0, 0, 0))
-        fn(ImageDraw.Draw(img), size * scale)
-        return ImageTk.PhotoImage(img.resize((size, size), Image.Resampling.LANCZOS))
+        side = size * scale
+        if ImageDraw is not None:
+            img = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+            fn(ImageDraw.Draw(img), side)
+        else:
+            rd = _RasterDraw(side, side)
+            fn(rd, side)
+            img = Image.frombytes("RGBA", (side, side), bytes(rd.buf))
+        return ImageTk.PhotoImage(img.resize((size, size), lanczos))
 
-    def draw_sunshine(d: ImageDraw.ImageDraw, s: int) -> None:
+    def draw_sunshine(d, s: int) -> None:
         cx = cy = s / 2
         for i in range(8):
             ang = math.radians(i * 45)
