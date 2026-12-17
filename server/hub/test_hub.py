@@ -504,6 +504,10 @@ async def run_tests() -> None:
         assert plan_reload(c0, replace(c0, language="ja")) == set()
         assert plan_reload(c0, replace(c0, join_token="t2")) == {"restart_tunnel"}
         assert plan_reload(c0, replace(c0, web_port=18081)) == {"restart_web", "restart_tunnel"}
+        c_dir = replace(c0, client_mode="direct")
+        assert plan_reload(c0, c_dir) == {"stop_hub_stack"}
+        assert plan_reload(c_dir, replace(c_dir, join_token="ignored")) == set()
+        assert plan_reload(c_dir, c0) == {"restart_web", "restart_tunnel"}
         assert [web_restart_backoff(k) for k in (1, 2, 3, 6, 8)] == [2.0, 4.0, 8.0, 60.0, 60.0]
 
         with tempfile.TemporaryDirectory() as bad_dir:

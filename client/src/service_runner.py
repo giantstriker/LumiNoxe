@@ -91,6 +91,14 @@ def web_restart_backoff(failures: int) -> float:
 
 def plan_reload(old_cfg: ClientConfig, new_cfg: ClientConfig) -> set[str]:
     """Classify config edits so UI-only changes restart nothing and server/token edits only reconnect the tunnel."""
+    old_mode = str(getattr(old_cfg, "client_mode", "hub") or "hub").lower()
+    new_mode = str(getattr(new_cfg, "client_mode", "hub") or "hub").lower()
+    if old_mode != new_mode:
+        if new_mode == "direct":
+            return {"stop_hub_stack"}
+        return {"restart_web", "restart_tunnel"}
+    if new_mode == "direct":
+        return set()
     if str(old_cfg.install_dir) != str(new_cfg.install_dir) or int(old_cfg.web_port) != int(new_cfg.web_port):
         return {"restart_web", "restart_tunnel"}
     tunnel_tuple_old = (
@@ -198,8 +206,27 @@ def run_system_service() -> int:
             tunnel_state["detail"] = "等待配置服务端与密钥 [SYSTEM]"
             log("[提示] 尚未配置服务端地址或密钥，等待配置更新...")
 
+    def _stop_hub_stack(cur_cfg: ClientConfig) -> None:
+        nonlocal tunnel
+        if tunnel is not None:
+            try:
+                tunnel.stop()
+            except Exception:
+                pass
+            tunnel = None
+        try:
+            web_mgr.stop(cur_cfg, log)
+        except Exception:
+            pass
+        tunnel_state["ok"] = False
+        tunnel_state["detail"] = "Direct 直连模式已接管 (Hub 已挂起) [SYSTEM]"
+
     def _start_stack(cur_cfg: ClientConfig) -> None:
         _ensure_sunshine_service(log)
+        if str(getattr(cur_cfg, "client_mode", "hub") or "hub").lower() == "direct":
+            _stop_hub_stack(cur_cfg)
+            log("当前处于 Direct 直连模式，跳过 Hub 隧道与 Web 启动 [SYSTEM]")
+            return
         ensure_web_firewall_rule(cur_cfg, log, prompt_uac=False)
         if cur_cfg.moonlight_dir().joinpath("web-server.exe").exists():
             web_mgr.start(cur_cfg, log)
@@ -241,7 +268,12 @@ def run_system_service() -> int:
                 reload_actions.update(plan_reload(cfg, new_cfg))
                 cfg = new_cfg
 
-            if "restart_web" in reload_actions:
+            is_direct = str(getattr(cfg, "client_mode", "hub") or "hub").lower() == "direct"
+            if "stop_hub_stack" in reload_actions or is_direct:
+                if "stop_hub_stack" in reload_actions:
+                    log("检测到切换为 Direct 直连模式，停止 Hub 隧道与 moonlight-web [SYSTEM]...")
+                    _stop_hub_stack(cfg)
+            elif "restart_web" in reload_actions:
                 log("检测到本地 Web 端口/目录或显式重载请求，正在重载 moonlight-web 与内置隧道...")
                 cfg = load_config()
                 web_failures = 0
@@ -254,7 +286,9 @@ def run_system_service() -> int:
             # Supervise moonlight-web with exponential backoff if it unexpectedly stopped
             now = time.time()
             web_alive = is_port_open("127.0.0.1", cfg.web_port)
-            if web_alive:
+            if is_direct:
+                web_alive = False
+            elif web_alive:
                 if web_healthy_since <= 0.0:
                     web_healthy_since = now
                 elif web_failures > 0 and (now - web_healthy_since) >= 30.0:

@@ -729,6 +729,111 @@ class ModeSwitchBar(tk.Frame):
             )
 
 
+def build_admin_controls(
+    parent: tk.Widget,
+    icons: dict[str, ImageTk.PhotoImage],
+    on_elevate,
+    *,
+    admin_text: str = "已获管理员权限",
+    user_text: str = "普通权限",
+    elevate_text: str = "管理员模式重启",
+) -> None:
+    """Render top-hierarchy admin status / UAC elevate restart button on the far right."""
+    if is_admin():
+        PillBadge(
+            parent,
+            admin_text,
+            PALETTE["SAGE"],
+            PALETTE["GREEN"],
+            height=26,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="right")
+    else:
+        PillButton(
+            parent,
+            elevate_text,
+            on_elevate,
+            bg=PALETTE["CLAY"],
+            hover_bg=PALETTE["CLAY_HOVER"],
+            fg=PALETTE["WHITE"],
+            border=None,
+            icon=icons.get("shield_white"),
+            height=26,
+            radius=9,
+            pad_x=10,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="right")
+        PillBadge(
+            parent,
+            user_text,
+            PALETTE["PEACH"],
+            PALETTE["RUST"],
+            height=26,
+            font=("Microsoft YaHei UI", 8, "bold"),
+        ).pack(side="right", padx=(0, 6))
+
+
+def compute_responsive_geometry(win: tk.Misc) -> tuple[str, int, int]:
+    """Compute a landscape-first geometry fitting 360p (640x360) up to 4K cleanly."""
+    sw = max(640, int(win.winfo_screenwidth() or 1280))
+    sh = max(360, int(win.winfo_screenheight() or 720))
+    if sh <= 500:
+        w = min(sw - 12, 628)
+        h = min(sh - 20, 344)
+        min_w, min_h = min(500, w), min(310, h)
+    else:
+        w = min(max(960, int(sw * 0.62)), 1140)
+        h = min(max(560, int(sh * 0.72)), 680)
+        w = min(w, sw - 24)
+        h = min(h, sh - 48)
+        min_w, min_h = min(520, w), min(330, h)
+    return f"{w}x{h}", min_w, min_h
+
+
+def bind_responsive_grid(
+    container: tk.Widget,
+    spans: list[tk.Widget],
+    pairs: list[tuple[tk.Widget, tk.Widget]],
+    break_w: int = 660,
+) -> None:
+    """Arrange cards in 2 horizontal columns when wide, stacking cleanly to 1 column <= break_w."""
+    state = {"cols": -1}
+
+    def _relayout(width: int) -> None:
+        if width <= 80:
+            return
+        cols = 2 if width >= break_w else 1
+        if cols == state["cols"]:
+            return
+        state["cols"] = cols
+        if cols == 2:
+            container.columnconfigure(0, weight=1, uniform="col")
+            container.columnconfigure(1, weight=1, uniform="col")
+            r = 0
+            for w in spans:
+                w.grid(row=r, column=0, columnspan=2, sticky="nsew", padx=0, pady=(0, 8))
+                r += 1
+            for a, b in pairs:
+                a.grid(row=r, column=0, columnspan=1, sticky="nsew", padx=(0, 5), pady=(0, 8))
+                b.grid(row=r, column=1, columnspan=1, sticky="nsew", padx=(5, 0), pady=(0, 8))
+                r += 1
+        else:
+            container.columnconfigure(0, weight=1, uniform="")
+            container.columnconfigure(1, weight=0, uniform="")
+            r = 0
+            for w in spans:
+                w.grid(row=r, column=0, columnspan=1, sticky="nsew", padx=0, pady=(0, 8))
+                r += 1
+            for a, b in pairs:
+                a.grid(row=r, column=0, columnspan=1, sticky="nsew", padx=0, pady=(0, 8))
+                r += 1
+                b.grid(row=r, column=0, columnspan=1, sticky="nsew", padx=0, pady=(0, 8))
+                r += 1
+
+    container.bind("<Configure>", lambda e: _relayout(e.width))
+    container.after_idle(lambda: _relayout(container.winfo_width() or 960))
+
+
 class LumiNoxeClientApp(tk.Tk):
     def __init__(self, start_in_background: bool = False, initial_mode: str = "hub") -> None:
         super().__init__()
@@ -750,13 +855,15 @@ class LumiNoxeClientApp(tk.Tk):
         self._direct_container = tk.Frame(self, bg=PALETTE["PAPER"])
         self._direct_ctrl = None
         self._hub_built = False
+        self._start_in_background = bool(start_in_background)
         self._hdr: tk.Frame | None = None
         self._nb: _SegmentedTabHost | None = None
         self._last_status: dict | None = None
         self._main_canvas: tk.Canvas | None = None
 
-        self.geometry("790x760")
-        self.minsize(730, 660)
+        geom, min_w, min_h = compute_responsive_geometry(self)
+        self.geometry(geom)
+        self.minsize(min_w, min_h)
         self.configure(bg=PALETTE["PAPER"])
         try:
             ico = resource_path("assets/app.ico")
@@ -786,6 +893,11 @@ class LumiNoxeClientApp(tk.Tk):
         if self._active_mode == "hub":
             self.after(500, self._startup_housekeeping)
             self.after(400, self._schedule_poll)
+        else:
+            self.after(300, lambda: threading.Thread(
+                target=lambda: kill_other_client_instances(lambda _m: None, cfg=self._cfg),
+                daemon=True,
+            ).start())
         self.after(6 * 3600 * 1000, self._periodic_cache_cleanup)
 
     def _ensure_direct_built(self) -> None:
@@ -798,7 +910,9 @@ class LumiNoxeClientApp(tk.Tk):
             container=self._direct_container,
             on_switch_hub=self._switch_to_hub_mode,
             on_quit_app=self._quit_app,
+            on_elevate=self._on_elevate,
             shared_icons=self._icons,
+            start_in_background=self._start_in_background,
         )
 
     def _t(self, key: str, **kwargs) -> str:
@@ -909,6 +1023,8 @@ class LumiNoxeClientApp(tk.Tk):
             self._build_all_ui(cfg, active_tab=0)
             self._log_startup()
             self.after(300, self._startup_housekeeping)
+        elif "register_autostart" in self._vars:
+            self._vars["register_autostart"].set(bool(cfg.register_autostart or is_hkcu_autostart_enabled()))
         self._hub_container.pack(fill="both", expand=True)
         self.title(f"{self._t('app_name')} v{__version__}")
         self._refresh_tray_menu()
@@ -1062,14 +1178,14 @@ class LumiNoxeClientApp(tk.Tk):
 
     # -------------------- Header (Warm Paper + Sunshine Sun + Pill Badges) --------------------
     def _build_header(self) -> None:
-        hdr = tk.Frame(self._hub_container, bg=PALETTE["PAPER"], height=82)
-        hdr.pack(fill="x", side="top", padx=14, pady=(10, 4))
+        hdr = tk.Frame(self._hub_container, bg=PALETTE["PAPER"], height=68)
+        hdr.pack(fill="x", side="top", padx=12, pady=(6, 2))
         hdr.pack_propagate(False)
         self._hdr = hdr
 
         left = tk.Frame(hdr, bg=PALETTE["PAPER"])
-        left.pack(side="left", pady=4)
-        tk.Label(left, image=self._icons["sunshine"], bg=PALETTE["PAPER"]).pack(side="left", padx=(0, 10))
+        left.pack(side="left", pady=2)
+        tk.Label(left, image=self._icons["sunshine"], bg=PALETTE["PAPER"]).pack(side="left", padx=(0, 8))
         title_col = tk.Frame(left, bg=PALETTE["PAPER"])
         title_col.pack(side="left")
         tk.Label(
@@ -1077,7 +1193,7 @@ class LumiNoxeClientApp(tk.Tk):
             text=self._t("app_name"),
             bg=PALETTE["PAPER"],
             fg=PALETTE["INK"],
-            font=("Georgia", 16, "bold"),
+            font=("Georgia", 14, "bold"),
         ).pack(anchor="w")
         tk.Label(
             title_col,
@@ -1092,6 +1208,16 @@ class LumiNoxeClientApp(tk.Tk):
 
         top_row = tk.Frame(right, bg=PALETTE["PAPER"])
         top_row.pack(anchor="e")
+
+        build_admin_controls(
+            top_row,
+            self._icons,
+            self._on_elevate,
+            admin_text=self._t("perm_admin"),
+            user_text=self._t("perm_user"),
+            elevate_text=self._t("btn_elevate"),
+        )
+        tk.Frame(top_row, width=1, bg=PALETTE["LINE"]).pack(side="right", fill="y", padx=7, pady=3)
 
         short_lang, _ = LANG_META.get(self._lang, ("EN", "English"))
         self._lang_btn = PillButton(
@@ -1114,40 +1240,7 @@ class LumiNoxeClientApp(tk.Tk):
             current_mode="hub",
             on_select=lambda m: self._switch_to_direct_mode() if m == "direct" else None,
         )
-        self._mode_switch.pack(side="right", padx=(6, 0))
-
-        if is_admin():
-            PillBadge(
-                top_row,
-                self._t("perm_admin"),
-                PALETTE["SAGE"],
-                PALETTE["GREEN"],
-                height=26,
-                font=("Microsoft YaHei UI", 8, "bold"),
-            ).pack(side="right")
-        else:
-            PillButton(
-                top_row,
-                self._t("btn_elevate"),
-                self._on_elevate,
-                bg=PALETTE["CLAY"],
-                hover_bg=PALETTE["CLAY_HOVER"],
-                fg=PALETTE["WHITE"],
-                border=None,
-                icon=self._icons["shield_white"],
-                height=26,
-                radius=9,
-                pad_x=10,
-                font=("Microsoft YaHei UI", 8, "bold"),
-            ).pack(side="right")
-            PillBadge(
-                top_row,
-                self._t("perm_user"),
-                PALETTE["PEACH"],
-                PALETTE["RUST"],
-                height=26,
-                font=("Microsoft YaHei UI", 8, "bold"),
-            ).pack(side="right", padx=(0, 6))
+        self._mode_switch.pack(side="right")
 
         self._busy_lbl = tk.Label(top_row, text="", bg=PALETTE["PAPER"], fg=PALETTE["RUST"], font=("Microsoft YaHei UI", 8, "bold"))
         self._busy_lbl.pack(side="right", padx=(0, 8))
@@ -1179,12 +1272,12 @@ class LumiNoxeClientApp(tk.Tk):
         self._build_service_tab()
         self._build_log_tab()
 
-    # -------------------- Tab 1: Minimal Setup --------------------
+    # -------------------- Tab 1: Minimal Setup (Responsive Horizontal 2-Col Grid) --------------------
     def _build_main_tab(self) -> None:
-        bar_outer = tk.Frame(self._t_main, bg=PALETTE["LINE"], height=62)
+        bar_outer = tk.Frame(self._t_main, bg=PALETTE["LINE"], height=52)
         bar_outer.pack(fill="x", side="bottom")
         bar_outer.pack_propagate(False)
-        bar = tk.Frame(bar_outer, bg=PALETTE["OAT"], height=61)
+        bar = tk.Frame(bar_outer, bg=PALETTE["OAT"], height=51)
         bar.pack(fill="both", expand=True, pady=(1, 0))
         bar.pack_propagate(False)
 
@@ -1197,11 +1290,11 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["WHITE"],
             border=None,
             icon=self._icons["bolt_white"],
-            height=38,
-            radius=11,
+            height=34,
+            radius=10,
             font=("Microsoft YaHei UI", 9, "bold"),
         )
-        self._btn_go.pack(side="left", padx=(14, 6), pady=11)
+        self._btn_go.pack(side="left", padx=(12, 5), pady=8)
 
         self._btn_upd = PillButton(
             bar,
@@ -1212,11 +1305,11 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["INK"],
             border=PALETTE["LINE"],
             icon=self._icons["refresh_ink"],
-            height=36,
-            radius=10,
+            height=32,
+            radius=9,
             font=("Microsoft YaHei UI", 8, "bold"),
         )
-        self._btn_upd.pack(side="left", padx=4, pady=12)
+        self._btn_upd.pack(side="left", padx=3, pady=9)
 
         PillButton(
             bar,
@@ -1227,10 +1320,10 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["INK"],
             border=PALETTE["LINE"],
             icon=self._icons["check_ink"],
-            height=36,
-            radius=10,
+            height=32,
+            radius=9,
             font=("Microsoft YaHei UI", 8, "bold"),
-        ).pack(side="left", padx=4, pady=12)
+        ).pack(side="left", padx=3, pady=9)
 
         PillButton(
             bar,
@@ -1241,10 +1334,10 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["INK"],
             border=PALETTE["LINE"],
             icon=self._icons["diag_ink"],
-            height=36,
-            radius=10,
+            height=32,
+            radius=9,
             font=("Microsoft YaHei UI", 8, "bold"),
-        ).pack(side="left", padx=4, pady=12)
+        ).pack(side="left", padx=3, pady=9)
 
         PillButton(
             bar,
@@ -1255,10 +1348,10 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["RED"],
             border=PALETTE["RED_BORDER"],
             icon=self._icons["exit_red"],
-            height=36,
-            radius=10,
+            height=32,
+            radius=9,
             font=("Microsoft YaHei UI", 8, "bold"),
-        ).pack(side="right", padx=(4, 14), pady=12)
+        ).pack(side="right", padx=(4, 12), pady=9)
 
         tk.Label(
             bar,
@@ -1289,23 +1382,27 @@ class LumiNoxeClientApp(tk.Tk):
         canvas.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
 
-        c1 = self._card(body, self._t("card_server"))
-        self._field(c1, 0, self._t("lbl_server_url"), "server_url", self._t("hint_server_url"))
-        self._field(c1, 1, self._t("lbl_token"), "join_token", self._t("hint_token"), is_pw=True)
-        self._field(c1, 2, self._t("lbl_disp"), "display_name", self._t("hint_disp"))
+        grid_area = tk.Frame(body, bg=PALETTE["PAPER"])
+        grid_area.pack(fill="x", padx=12, pady=(4, 0))
+
+        c1 = self._card(grid_area, self._t("card_server"), pack_now=False)
+        self._field(c1, 0, self._t("lbl_server_url"), "server_url", self._t("hint_server_url"), width=12, wrap=260)
+        self._field(c1, 1, self._t("lbl_token"), "join_token", self._t("hint_token"), is_pw=True, width=12, wrap=260)
+        self._field(c1, 2, self._t("lbl_disp"), "display_name", self._t("hint_disp"), width=12, wrap=260)
 
         sun_stream, sun_web = get_sunshine_ports(self._cfg)
-        c2 = self._card(body, self._t("card_creds"))
-        self._field_pair(c2, 0, self._t("lbl_sun_user"), "sunshine_user", self._t("lbl_sun_pass"), "sunshine_pass", self._t("hint_sun", sun_web=sun_web))
-        self._build_pw_strength_row(c2, row=3)
+        c2 = self._card(grid_area, self._t("card_creds"), pack_now=False)
+        self._field(c2, 0, self._t("lbl_sun_user"), "sunshine_user", "", width=14, wrap=260)
+        self._field(c2, 1, self._t("lbl_sun_pass"), "sunshine_pass", self._t("hint_sun", sun_web=sun_web), is_pw=True, width=14, wrap=260)
+        self._build_pw_strength_row(c2, row=5)
 
-        c3 = self._card(body, self._t("card_boot"))
+        c3 = self._card(grid_area, self._t("card_boot"), pack_now=False)
         boot_box = tk.Frame(c3, bg=PALETTE["CARD"])
-        boot_box.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(4, 10))
+        boot_box.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(2, 6))
         boot_box.columnconfigure(0, weight=1)
 
         r_auto = tk.Frame(boot_box, bg=PALETTE["CARD"])
-        r_auto.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        r_auto.grid(row=0, column=0, sticky="ew", pady=(0, 3))
         v_auto = tk.BooleanVar()
         self._vars["register_autostart"] = v_auto
         ttk.Checkbutton(
@@ -1317,7 +1414,7 @@ class LumiNoxeClientApp(tk.Tk):
         ).pack(side="left", anchor="w")
 
         r_sys = tk.Frame(boot_box, bg=PALETTE["CARD"])
-        r_sys.grid(row=1, column=0, sticky="ew", pady=(0, 3))
+        r_sys.grid(row=1, column=0, sticky="ew", pady=(0, 2))
         v_sys = tk.BooleanVar()
         self._vars["system_boot_service"] = v_sys
         self._chk_sys_btn = ttk.Checkbutton(
@@ -1338,23 +1435,22 @@ class LumiNoxeClientApp(tk.Tk):
             height=22,
             min_width=78,
         )
-        self._sys_badge.pack(side="right", padx=(8, 0))
+        self._sys_badge.pack(side="right", padx=(6, 0))
 
         ttk.Label(
             boot_box,
             text=self._t("hint_sys_boot"),
             style="Hint.TLabel",
-            wraplength=660,
+            wraplength=360,
             justify="left",
-        ).grid(row=2, column=0, sticky="w", padx=(22, 0), pady=(0, 2))
+        ).grid(row=2, column=0, sticky="w", padx=(20, 0), pady=(0, 2))
 
         self._banner_frame = tk.Frame(
-            body,
+            grid_area,
             bg=PALETTE["PEACH"],
             highlightbackground="#E6CFC2",
             highlightthickness=1,
         )
-        self._banner_frame.pack(fill="x", padx=14, pady=(6, 4))
         self._banner_lbl = tk.Label(
             self._banner_frame,
             text="",
@@ -1362,13 +1458,14 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["INK"],
             justify="left",
             anchor="w",
-            padx=12,
-            pady=8,
+            wraplength=280,
+            padx=10,
+            pady=6,
             font=("Microsoft YaHei UI", 8),
         )
-        self._banner_lbl.pack(side="left", fill="x", expand=True)
+        self._banner_lbl.pack(side="left", fill="both", expand=True)
         banner_btns = tk.Frame(self._banner_frame, bg=PALETTE["PEACH"])
-        banner_btns.pack(side="right", padx=10, pady=8)
+        banner_btns.pack(side="right", padx=8, pady=6)
         self._btn_open_remote = PillButton(
             banner_btns,
             self._t("btn_open_portal"),
@@ -1378,12 +1475,12 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["WHITE"],
             border=None,
             icon=self._icons["globe_white"],
-            height=30,
+            height=28,
             radius=9,
-            pad_x=12,
+            pad_x=10,
             font=("Microsoft YaHei UI", 8, "bold"),
         )
-        self._btn_open_remote.pack(fill="x", pady=(0, 5))
+        self._btn_open_remote.pack(fill="x", pady=(0, 4))
         PillButton(
             banner_btns,
             self._t("btn_copy_sun"),
@@ -1393,14 +1490,16 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["INK"],
             border=PALETTE["LINE"],
             icon=self._icons["copy_ink"],
-            height=30,
+            height=28,
             radius=9,
-            pad_x=12,
+            pad_x=10,
             font=("Microsoft YaHei UI", 8, "bold"),
         ).pack(fill="x")
 
+        bind_responsive_grid(grid_area, [], [(c1, c2), (c3, self._banner_frame)], break_w=680)
+
         adv_hdr = tk.Frame(body, bg=PALETTE["PAPER"])
-        adv_hdr.pack(fill="x", padx=14, pady=(8, 4))
+        adv_hdr.pack(fill="x", padx=12, pady=(2, 4))
         self._adv_btn = PillButton(
             adv_hdr,
             self._t("adv_closed"),
@@ -1492,15 +1591,15 @@ class LumiNoxeClientApp(tk.Tk):
         ).pack(side="left")
         return card
 
-    def _field(self, parent: tk.Frame, row: int, label: str, key: str, hint: str, is_pw: bool = False) -> None:
+    def _field(self, parent: tk.Frame, row: int, label: str, key: str, hint: str, is_pw: bool = False, *, width: int = 21, wrap: int = 520) -> None:
         r = row * 2 + 1
-        ttk.Label(parent, text=f"{label}:", style="Card.TLabel", width=21, anchor="e").grid(row=r, column=0, sticky="e", padx=(10, 6), pady=(6, 0))
+        ttk.Label(parent, text=f"{label}:", style="Card.TLabel", width=width, anchor="e").grid(row=r, column=0, sticky="e", padx=(8, 6), pady=(4, 0))
         v = tk.StringVar()
         self._vars[key] = v
         box = tk.Frame(parent, bg=PALETTE["CARD"])
-        box.grid(row=r, column=1, sticky="ew", padx=(0, 12), pady=(6, 0))
+        box.grid(row=r, column=1, sticky="ew", padx=(0, 10), pady=(4, 0))
         e = self._warm_entry(box, textvariable=v, show="●" if is_pw else "")
-        e.pack(side="left", fill="x", expand=True, ipady=4)
+        e.pack(side="left", fill="x", expand=True, ipady=3)
         if is_pw:
             sh = tk.BooleanVar(value=False)
             PillButton(
@@ -1511,12 +1610,13 @@ class LumiNoxeClientApp(tk.Tk):
                 hover_bg=PALETTE["OAT_HOVER"],
                 fg=PALETTE["INK"],
                 border=PALETTE["LINE"],
-                height=26,
+                height=24,
                 radius=7,
-                width=42,
+                width=40,
                 font=("Microsoft YaHei UI", 8, "bold"),
-            ).pack(side="left", padx=(6, 0))
-        ttk.Label(parent, text=hint, style="Hint.TLabel", wraplength=520, justify="left").grid(row=r + 1, column=1, sticky="w", padx=(0, 12), pady=(2, 4))
+            ).pack(side="left", padx=(4, 0))
+        if hint:
+            ttk.Label(parent, text=hint, style="Hint.TLabel", wraplength=wrap, justify="left").grid(row=r + 1, column=1, sticky="w", padx=(0, 10), pady=(1, 2))
 
     def _field_pair(self, parent: tk.Frame, row: int, lbl1: str, k1: str, lbl2: str, k2: str, hint: str) -> None:
         r = row * 2 + 1
@@ -1591,7 +1691,7 @@ class LumiNoxeClientApp(tk.Tk):
             fg=PALETTE["RUST"],
             justify="left",
             anchor="w",
-            wraplength=640,
+            wraplength=360,
             font=("Microsoft YaHei UI", 8, "bold"),
         ).pack(fill="x")
 
@@ -2213,9 +2313,17 @@ class LumiNoxeClientApp(tk.Tk):
         self._refresh_assigned_banner()
 
     def _on_elevate(self) -> None:
-        self._cfg = self._read_from_ui()
-        save_config(self._cfg)
-        if relaunch_as_admin():
+        mode = "direct" if self._active_mode == "direct" else "hub"
+        cfg = self._read_from_ui() if (mode == "hub" and self._hub_built and self._vars) else load_config()
+        cfg.client_mode = mode
+        self._cfg = cfg
+        save_config(cfg)
+        if mode == "direct" and self._direct_ctrl is not None:
+            try:
+                self._direct_ctrl.suspend_for_switch(stop_sunshine=True)
+            except Exception:
+                pass
+        if relaunch_as_admin(f"--{mode}"):
             self._quit_app()
 
     def _browse_dir(self) -> None:
