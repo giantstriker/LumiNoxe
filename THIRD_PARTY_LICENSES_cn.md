@@ -106,7 +106,7 @@ LumiNoxe 是围绕 **Foundation Sunshine**、**Moonlight Web Stream（`moonlight
 | `server/Dockerfile` 中的 `coturn` | STUN/TURN 中继（内置于单容器） | [coturn/coturn](https://github.com/coturn/coturn)（Debian `coturn` 包） | **BSD-3-Clause** |
 | `server/hub/cn_cidrs.bin` | 公开 IPv4 离线表 | [APNIC](https://ftp.apnic.net/apnic/stats/apnic/delegated-apnic-latest) | 公开 RIR 数据 |
 | `client/assets/web_overlay/*.js`、`manifest.json` | 9 个模块化 Web Overlay 插件（`schema=2`） | LumiNoxe 浏览器增强脚本（触控参考 Moonlight Android / Artemis / moonlight-vplus，对接 `moonlight-web` 与 `foundation-sunshine`） | **GPL-3.0-or-later** |
-| `server/Dockerfile`、`server/entrypoint.py`、`server/hub/*.py`、`install-server.sh` | 服务端转发与单容器部署封装脚本 | 封装层胶水代码（依赖 `aiohttp`、`python:3.12-slim`） | **GPL-3.0-or-later** |
+| `server/Dockerfile`、`server/entrypoint.py`、`server/hub/*.py`、`install-server.sh` | 服务端转发与单容器部署封装脚本 | 封装与编排代码（依赖 `aiohttp`、`python:3.12-slim`） | **GPL-3.0-or-later** |
 | `client/run.py`、`setup_wizard.py`、`build_installer.py`、`client/src/**/*.py` | Windows 双模式客户端、Direct 加密通道、NAT 穿透、OTA 与打包器 | 封装层源码（依赖 `requests`、`aiohttp`、`cryptography`、`dnslib`、`segno`、`pystray`、`Pillow`、`PyInstaller`） | **GPL-3.0-or-later** |
 | `android/app/src/main/**` | Android 伴侣客户端（`full` 与 `lite` 双风味） | LumiNoxe Kotlin / Chaquopy 代码（集成 `Chaquopy`、`ZXing`、`AndroidX Core`、`EasyTier`） | **GPL-3.0-or-later** |
 
