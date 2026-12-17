@@ -4,7 +4,11 @@ import math
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
+try:
+    from tkinter import font as tkfont
+except Exception:
+    tkfont = None  # Frozen builds predating tkinter.font fallback to Tcl `font measure`
 import webbrowser
 
 from PIL import Image, ImageDraw, ImageTk
@@ -244,6 +248,19 @@ def _make_icons() -> dict[str, ImageTk.PhotoImage]:
     return out
 
 
+def _measure_text_px(widget: tk.Misc, font_spec: tuple, text: str, fallback_char_px: int = 10) -> int:
+    """Measure pixel width safely even when tkinter.font was omitted by frozen PyInstaller builds."""
+    if tkfont is not None:
+        try:
+            return int(tkfont.Font(font=font_spec).measure(text))
+        except Exception:
+            pass
+    try:
+        return int(widget.tk.call("font", "measure", font_spec, text))
+    except Exception:
+        return len(text) * fallback_char_px
+
+
 class PillBadge(tk.Canvas):
     """Smooth rounded status capsule matching the Android companion pills."""
 
@@ -274,10 +291,7 @@ class PillBadge(tk.Canvas):
         self._bg = bg
         self._fg = fg
         self._border = border
-        try:
-            text_w = tkfont.Font(font=self._font).measure(text)
-        except Exception:
-            text_w = len(text) * 9
+        text_w = _measure_text_px(self, self._font, text, fallback_char_px=9)
         self.configure(width=max(self._min_width, text_w + 22))
         self._draw()
 
@@ -310,10 +324,7 @@ class PillButton(tk.Canvas):
         width: int | None = None,
         pad_x: int = 16,
     ) -> None:
-        try:
-            text_w = tkfont.Font(font=font).measure(text)
-        except Exception:
-            text_w = len(text) * 10
+        text_w = _measure_text_px(parent, font, text, fallback_char_px=10)
         auto_w = max(56, text_w + pad_x * 2 + (22 if icon is not None else 0))
         super().__init__(
             parent,
@@ -350,10 +361,7 @@ class PillButton(tk.Canvas):
         if "text" in kw:
             self._text = kw.pop("text")
             if self._fixed_width is None:
-                try:
-                    tw = tkfont.Font(font=self._font).measure(self._text)
-                except Exception:
-                    tw = len(self._text) * 10
+                tw = _measure_text_px(self, self._font, self._text, fallback_char_px=10)
                 super().configure(width=max(56, tw + self._pad_x * 2 + (22 if self._icon is not None else 0)))
         if kw or cnf:
             return super().configure(cnf, **kw)
@@ -405,10 +413,7 @@ class PillButton(tk.Canvas):
         fg = PALETTE["MUTED"] if not self._enabled else self._fg
         self.create_polygon(_rounded_pts(1, 1, w - 2, h - 2, self._radius), smooth=True, fill=fill, outline=outline, width=1.15)
         if self._icon is not None and self._enabled:
-            try:
-                text_px = tkfont.Font(font=self._font).measure(self._text)
-            except Exception:
-                text_px = len(self._text) * 10
+            text_px = _measure_text_px(self, self._font, self._text, fallback_char_px=10)
             gap = 7 if self._text else 0
             icon_w = 16
             total = icon_w + gap + text_px

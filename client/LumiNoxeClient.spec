@@ -16,6 +16,7 @@ a = Analysis(
         'PIL',
         'PIL.Image',
         'tkinter',
+        'tkinter.font',
         'tkinter.ttk',
         'tkinter.scrolledtext',
         'src.service_runner',
