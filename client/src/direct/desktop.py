@@ -738,19 +738,27 @@ class Desktop:
         rem_act_row.pack(fill='x')
         rem_act_row.columnconfigure(0, weight=1, uniform='rem_act')
         rem_act_row.columnconfigure(1, weight=1, uniform='rem_act')
+        rem_act_row.columnconfigure(2, weight=1, uniform='rem_act')
         self.remote_open_btn = PillButton(
             rem_act_row, '打开串流界面', self._open_remote_stream_url,
             bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'], border=None,
             icon=self._icons['globe_white'], height=32, radius=9, width=1, font=('Microsoft YaHei UI', 8, 'bold'),
         )
-        self.remote_open_btn.grid(row=0, column=0, sticky='ew', padx=(0, 6))
+        self.remote_open_btn.grid(row=0, column=0, sticky='ew', padx=(0, 5))
         self.remote_open_btn.set_enabled(False)
+        self.remote_settings_btn = PillButton(
+            rem_act_row, '画质与防黑边设置', self._open_remote_settings_url,
+            bg=PALETTE['SAGE'], hover_bg=PALETTE['SAGE'], fg=PALETTE['GREEN'], border=PALETTE['LINE'],
+            icon=self._icons.get('settings_ink', self._icons['globe_ink']), height=32, radius=9, width=1, font=('Microsoft YaHei UI', 8, 'bold'),
+        )
+        self.remote_settings_btn.grid(row=0, column=1, sticky='ew', padx=(0, 5))
+        self.remote_settings_btn.set_enabled(False)
         self.remote_copy_btn = PillButton(
             rem_act_row, '复制串流地址', self._copy_remote_stream_url,
             bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
             icon=self._icons['copy_ink'], height=32, radius=9, width=1, font=('Microsoft YaHei UI', 8, 'bold'),
         )
-        self.remote_copy_btn.grid(row=0, column=1, sticky='ew')
+        self.remote_copy_btn.grid(row=0, column=2, sticky='ew')
         self.remote_copy_btn.set_enabled(False)
 
         bind_responsive_grid(self.mode_remote, [self.remote_hosts_card], [(remote_cred, remote_ctrl)], break_w=640)
@@ -1700,12 +1708,16 @@ class Desktop:
                 self.remote_stream_url_var.set(f'串流地址: http://{gw.origin}  (域名别名 http://{gw.alias_origin})')
                 if hasattr(self, 'remote_open_btn'):
                     self.remote_open_btn.set_enabled(True)
+                if hasattr(self, 'remote_settings_btn'):
+                    self.remote_settings_btn.set_enabled(True)
                 if hasattr(self, 'remote_copy_btn'):
                     self.remote_copy_btn.set_enabled(True)
             else:
                 self.remote_stream_url_var.set('本地入口: 建立 P2P 直连后显示 IP:端口 与 .localhost 别名')
                 if hasattr(self, 'remote_open_btn'):
                     self.remote_open_btn.set_enabled(False)
+                if hasattr(self, 'remote_settings_btn'):
+                    self.remote_settings_btn.set_enabled(False)
                 if hasattr(self, 'remote_copy_btn'):
                     self.remote_copy_btn.set_enabled(False)
         self._ui(apply)
@@ -1715,6 +1727,12 @@ class Desktop:
         if gw is None:
             return
         open_chromium_client(gw.issue_open_url(), notify=self._set_status)
+
+    def _open_remote_settings_url(self):
+        gw = self.active_gateway
+        if gw is None:
+            return
+        open_chromium_client(f'{gw.issue_open_url()}#settings', notify=self._set_status)
 
     def _copy_remote_stream_url(self):
         gw = self.active_gateway

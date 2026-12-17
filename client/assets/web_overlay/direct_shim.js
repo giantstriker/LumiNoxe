@@ -2,17 +2,20 @@
 (() => {
   "use strict";
   const ports = window.__LNX_DIRECT_PORTS__;
-  if (!ports || location.hostname !== "127.0.0.1") return;
+  const host = (location.hostname || "").toLowerCase();
+  if (!ports || (host !== "127.0.0.1" && host !== "localhost" && host !== "direct.luminoxe.localhost")) return;
   const profileKey = "lp_mode_video_profiles_v1";
-  if (!localStorage.getItem(profileKey)) {
-    localStorage.setItem(profileKey, JSON.stringify({
-      fps: {bitrate: 15000, fps: 60}, safe: {bitrate: 5000, fps: 60},
-      p2p: {bitrate: 40000, fps: 90}
-    }));
-    localStorage.setItem("lp_selected_stream_mode_v1", "fps");
-    localStorage.setItem("lp_conn_preference", "p2p_only");
-  }
-  const settings = JSON.parse(localStorage.getItem("mlSettings") || "{}");
+  let profiles = {};
+  try { profiles = JSON.parse(localStorage.getItem(profileKey) || "{}") || {}; } catch (_e) { profiles = {}; }
+  if (!profiles.p2p) profiles.p2p = {bitrate: 40000, fps: 90};
+  if (!profiles.fps) profiles.fps = {bitrate: 15000, fps: 60};
+  if (!profiles.safe) profiles.safe = {bitrate: 5000, fps: 60};
+  localStorage.setItem(profileKey, JSON.stringify(profiles));
+  // Direct mode always operates in standalone P2P profile (no Hub relay / Safe Mode WSS).
+  localStorage.setItem("lp_selected_stream_mode_v1", "p2p");
+  localStorage.setItem("lp_conn_preference", "p2p_only");
+  let settings = {};
+  try { settings = JSON.parse(localStorage.getItem("mlSettings") || "{}") || {}; } catch (_e) { settings = {}; }
   settings.dataTransport = "webrtc";
   localStorage.setItem("mlSettings", JSON.stringify(settings));
   const local = (input, socket = false) => {
@@ -161,9 +164,32 @@
       }, true);
       list.appendChild(li);
     };
-    const obs = new MutationObserver(mountAndroidNode);
+    const autoOpenSettingsIfRequested = () => {
+      try {
+        const wantByHash = location.hash === "#settings";
+        const wantByQuery = /[?&]open_settings=1(?:&|$)/.test(location.search || "");
+        const wantBySession = sessionStorage.getItem("__lp_open_settings__") === "1";
+        if (!wantByHash && !wantByQuery && !wantBySession) return;
+        if (document.querySelector(".settings")) {
+          if (wantBySession) sessionStorage.removeItem("__lp_open_settings__");
+          if (wantByHash) history.replaceState(null, "", location.pathname + location.search);
+          return;
+        }
+        const btn = document.querySelector(".open-settings, button[aria-label*='Settings'], button[title*='Settings'], button[title*='设置']");
+        if (btn) {
+          if (wantBySession) sessionStorage.removeItem("__lp_open_settings__");
+          if (wantByHash) history.replaceState(null, "", location.pathname + location.search);
+          btn.click();
+        }
+      } catch (_e) {}
+    };
+    const obs = new MutationObserver(() => {
+      mountAndroidNode();
+      autoOpenSettingsIfRequested();
+    });
     const startObs = () => {
       mountAndroidNode();
+      autoOpenSettingsIfRequested();
       if (document.body) obs.observe(document.body, {childList: true, subtree: true});
     };
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startObs, {once: true});

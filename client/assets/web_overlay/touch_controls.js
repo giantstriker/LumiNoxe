@@ -388,6 +388,9 @@
       afk_ball_sub_on: "当前锁定 {kbps} Kbps · 点击恢复画质",
       afk_ball_sub_off: "一键降至 500 Kbps 节省带宽与功耗",
       sb_afk: "待机模式",
+      sb_fill_fill: "画面：铺满无黑边",
+      sb_fill_cover: "画面：等比裁切",
+      sb_fill_contain: "画面：原始比例",
       sb_mode: "模式切换",
       afk_menu_title: "待机降码模式",
       afk_bg_label: "后台自动降码率",
@@ -559,6 +562,9 @@
       afk_ball_sub_on: "目前鎖定 {kbps} Kbps · 點擊恢復畫質",
       afk_ball_sub_off: "一鍵降至 500 Kbps 節省頻寬與功耗",
       sb_afk: "待機模式",
+      sb_fill_fill: "畫面：鋪滿無黑邊",
+      sb_fill_cover: "畫面：等比裁切",
+      sb_fill_contain: "畫面：原始比例",
       sb_mode: "模式切換",
       afk_menu_title: "待機降碼模式",
       afk_bg_label: "背景自動降碼率",
@@ -730,6 +736,9 @@
       afk_ball_sub_on: "Locked at {kbps} Kbps · Tap to restore",
       afk_ball_sub_off: "Drop to 500 Kbps to save upload & avoid QoS",
       sb_afk: "AFK Mode",
+      sb_fill_fill: "Fit: Full Fill",
+      sb_fill_cover: "Fit: Crop Cover",
+      sb_fill_contain: "Fit: Original",
       sb_mode: "Stream Mode",
       afk_menu_title: "AFK Power Saver",
       afk_bg_label: "Background Saver",
@@ -901,6 +910,9 @@
       afk_ball_sub_on: "{kbps} Kbps に制限中 · タップで復帰",
       afk_ball_sub_off: "500 Kbps へ下げて通信量を大幅節約",
       sb_afk: "待機モード",
+      sb_fill_fill: "表示：全画面",
+      sb_fill_cover: "表示：切抜き拡大",
+      sb_fill_contain: "表示：元の比率",
       sb_mode: "モード切替",
       afk_menu_title: "省エネ待機モード",
       afk_bg_label: "背面自動省エネ",
@@ -3376,6 +3388,88 @@
     }
   }
 
+  const SCREEN_FILL_KEY = "lp_screen_fill_mode_v1";
+  const IS_DIRECT_GATEWAY = Boolean(window.__LNX_DIRECT_PORTS__);
+
+  function detectDefaultScreenFillMode() {
+    let isMobileOrApk = false;
+    try {
+      isMobileOrApk = Boolean(
+        window.LumiNoxeAndroid ||
+        (window.parent && window.parent !== window && window.parent.LumiNoxeAndroid) ||
+        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "") ||
+        (window.matchMedia && window.matchMedia("(pointer: coarse)").matches)
+      );
+    } catch (_e) {}
+    return isMobileOrApk ? "fill" : "contain";
+  }
+
+  function getScreenFillMode() {
+    try {
+      const v = String(localStorage.getItem(SCREEN_FILL_KEY) || "").trim().toLowerCase();
+      if (v === "fill" || v === "cover" || v === "contain") return v;
+    } catch (_e) {}
+    try {
+      if (window.LumiNoxeAndroid && typeof window.LumiNoxeAndroid.getScreenFillMode === "function") {
+        const av = String(window.LumiNoxeAndroid.getScreenFillMode() || "").trim().toLowerCase();
+        if (av === "fill" || av === "cover" || av === "contain") return av;
+      }
+    } catch (_e2) {}
+    return detectDefaultScreenFillMode();
+  }
+
+  function ensureScreenFillStyle() {
+    if (document.getElementById("lp-screen-fill-style")) return;
+    const st = document.createElement("style");
+    st.id = "lp-screen-fill-style";
+    st.textContent =
+      "body.lp-screen-fill-fill,body.lp-screen-fill-cover{" +
+        "margin:0!important;padding:0!important;width:100%!important;height:100%!important;" +
+        "overflow:hidden!important;background:#000!important;" +
+      "}" +
+      "body.lp-screen-fill-fill :is(#stream-parent,.video-stream-container,#video-container,main)," +
+      "body.lp-screen-fill-cover :is(#stream-parent,.video-stream-container,#video-container,main){" +
+        "width:100vw!important;width:100dvw!important;height:100vh!important;height:100dvh!important;" +
+        "max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;" +
+      "}" +
+      "body.lp-screen-fill-fill :is(video.video-stream,canvas.video-stream,.video-stream)," +
+      "body.lp-screen-fill-cover :is(video.video-stream,canvas.video-stream,.video-stream){" +
+        "position:fixed!important;top:50%!important;left:50%!important;transform:translate(-50%,-50%);" +
+        "width:100vw!important;width:100dvw!important;height:100vh!important;height:100dvh!important;" +
+        "max-width:none!important;max-height:none!important;margin:0!important;" +
+      "}" +
+      "body.lp-screen-fill-fill :is(video.video-stream,canvas.video-stream,.video-stream){object-fit:fill!important;}" +
+      "body.lp-screen-fill-cover :is(video.video-stream,canvas.video-stream,.video-stream){object-fit:cover!important;}";
+    (document.head || document.documentElement).appendChild(st);
+  }
+
+  function applyScreenFillMode(nextMode, persistFlag) {
+    const mode = (nextMode === "fill" || nextMode === "cover" || nextMode === "contain")
+      ? nextMode
+      : getScreenFillMode();
+    ensureScreenFillStyle();
+    if (document.body) {
+      document.body.classList.remove("lp-screen-fill-fill", "lp-screen-fill-cover", "lp-screen-fill-contain");
+      document.body.classList.add("lp-screen-fill-" + mode);
+    }
+    if (persistFlag) {
+      try { localStorage.setItem(SCREEN_FILL_KEY, mode); } catch (_e) {}
+      try {
+        if (window.LumiNoxeAndroid && typeof window.LumiNoxeAndroid.setScreenFillMode === "function") {
+          window.LumiNoxeAndroid.setScreenFillMode(mode);
+        }
+      } catch (_e2) {}
+    }
+    try { window.dispatchEvent(new Event("resize")); } catch (_re) {}
+    return mode;
+  }
+
+  function screenFillLabel(mode) {
+    if (mode === "fill") return `🖼️ ${T.sb_fill_fill}`;
+    if (mode === "cover") return `🖼️ ${T.sb_fill_cover}`;
+    return `🖼️ ${T.sb_fill_contain}`;
+  }
+
   function registerTouchSidebarButtons() {
     if (!window.LumiNoxePlugins || typeof window.LumiNoxePlugins.registerSidebarButton !== "function") return;
     const isLocalLan = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$)/i.test(location.hostname || "");
@@ -3428,34 +3522,64 @@
       },
     });
     window.LumiNoxePlugins.registerSidebarButton({
-      id: "tc_mode",
+      id: "tc_fill",
       pluginId: "touch_controls",
-      dataAttr: "data-lp-mode-btn",
-      order: 45,
+      dataAttr: "data-lp-fill-btn",
+      order: 42,
       render: (btn) => {
-        const lbl = isLocalLan ? `🏠 ${lanLabels[LANG] || lanLabels.en}` : `⇄ ${T.sb_mode}`;
+        const cur = getScreenFillMode();
+        const lbl = screenFillLabel(cur);
         if (btn.firstChild && btn.firstChild.nodeType === 3) {
           if (btn.firstChild.nodeValue !== lbl) btn.firstChild.nodeValue = lbl;
         } else {
           btn.insertBefore(document.createTextNode(lbl), btn.firstChild);
         }
-        if (isLocalLan) {
-          btn.disabled = true;
-          btn.style.opacity = "0.78";
-          btn.style.cursor = "default";
-        }
+        const active = cur !== "contain";
+        btn.style.borderColor = active ? "rgba(56,189,248,0.68)" : "";
+        btn.style.background = active ? "rgba(56,189,248,0.16)" : "";
       },
       onClick: () => {
-        if (isLocalLan) return;
-        closeMoonlightSidebar();
-        toggleModeMenu(true);
+        const order = ["fill", "cover", "contain"];
+        const cur = getScreenFillMode();
+        const next = order[(order.indexOf(cur) + 1) % order.length];
+        applyScreenFillMode(next, true);
+        if (window.LumiNoxePlugins && typeof window.LumiNoxePlugins.refreshSidebar === "function") {
+          window.LumiNoxePlugins.refreshSidebar();
+        }
+        showToast(screenFillLabel(next));
       },
     });
+    if (!IS_DIRECT_GATEWAY) {
+      window.LumiNoxePlugins.registerSidebarButton({
+        id: "tc_mode",
+        pluginId: "touch_controls",
+        dataAttr: "data-lp-mode-btn",
+        order: 45,
+        render: (btn) => {
+          const lbl = isLocalLan ? `🏠 ${lanLabels[LANG] || lanLabels.en}` : `⇄ ${T.sb_mode}`;
+          if (btn.firstChild && btn.firstChild.nodeType === 3) {
+            if (btn.firstChild.nodeValue !== lbl) btn.firstChild.nodeValue = lbl;
+          } else {
+            btn.insertBefore(document.createTextNode(lbl), btn.firstChild);
+          }
+          if (isLocalLan) {
+            btn.disabled = true;
+            btn.style.opacity = "0.78";
+            btn.style.cursor = "default";
+          }
+        },
+        onClick: () => {
+          if (isLocalLan) return;
+          closeMoonlightSidebar();
+          toggleModeMenu(true);
+        },
+      });
+    }
   }
 
   function unregisterTouchSidebarButtons() {
     if (!window.LumiNoxePlugins || typeof window.LumiNoxePlugins.unregisterSidebarButton !== "function") return;
-    ["tc_vkeys", "tc_vkbd", "tc_afk", "tc_mode"].forEach((id) => {
+    ["tc_vkeys", "tc_vkbd", "tc_afk", "tc_fill", "tc_mode"].forEach((id) => {
       window.LumiNoxePlugins.unregisterSidebarButton(id);
     });
   }
@@ -4532,6 +4656,7 @@
   });
   function startTouchControls() {
     controlsEnabled = true;
+    applyScreenFillMode(getScreenFillMode(), false);
     registerTouchSidebarButtons();
     if (tcInitialized) {
       renderOverlay();

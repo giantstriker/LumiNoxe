@@ -340,6 +340,8 @@ object WarmUiKit {
         val modeConfig: ModeConfig? = null,
         val getOrientPref: () -> String,
         val onSetOrientPref: (String) -> Unit,
+        val getScreenFillMode: (() -> String)? = null,
+        val onSetScreenFillMode: ((String) -> Unit)? = null,
         val onReloadPage: (() -> Unit)? = null,
         val urlConfig: UrlConfig? = null,
         val buildExtraCards: ((LinearLayout) -> () -> Unit)? = null,
@@ -505,6 +507,58 @@ object WarmUiKit {
             orientCard.addView(triple.first)
         }
         column.addView(orientCard)
+
+        // 1b. Optional Screen Fill Mode (Anti-Black-Bar full bleed vs cover vs original)
+        var refreshFill: (() -> Unit)? = null
+        val getFillFn = cfg.getScreenFillMode
+        val setFillFn = cfg.onSetScreenFillMode
+        if (getFillFn != null && setFillFn != null) {
+            val fillCard = sectionCard(ctx)
+            fillCard.addView(TextView(ctx).apply {
+                text = "防黑边画面适配"
+                textSize = 14.5f
+                setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                setTextColor(WarmPalette.INK)
+            })
+            fillCard.addView(TextView(ctx).apply {
+                text = "消除 20:9 / 21:9 全面屏两侧黑边（串流侧边栏也可随时切换）"
+                textSize = 11.5f
+                setTextColor(WarmPalette.MUTED)
+                setPadding(0, dp(ctx, 2), 0, dp(ctx, 10))
+            })
+            val fillOpts = listOf(
+                "fill" to ("铺满屏幕（无黑边 · 推荐）" to "自适应全面屏铺满显示，触控坐标 1:1 精准"),
+                "cover" to ("等比裁切（无黑边 · 略裁边缘）" to "保持画面原始比例填满屏幕，边缘轻微裁切"),
+                "contain" to ("原始比例（保留黑边）" to "保持 16:9 原始比例，两侧保留传统黑边")
+            )
+            val fillRows = mutableMapOf<String, Triple<LinearLayout, ImageView, TextView>>()
+            lateinit var doRefreshFill: () -> Unit
+            doRefreshFill = {
+                val cur = getFillFn()
+                fillOpts.forEach { (value, pair) ->
+                    val active = cur == value
+                    val triple = fillRows[value] ?: return@forEach
+                    val (btn, iv, tv) = triple
+                    val fill = if (active) WarmPalette.SAGE else WarmPalette.PAPER
+                    val stroke = if (active) Color.parseColor("#91AC99") else WarmPalette.LINE
+                    val fg = if (active) WarmPalette.GREEN else WarmPalette.INK
+                    btn.background = pillRipple(ctx, fill, stroke, radiusDp = 12)
+                    iv.setColorFilter(fg)
+                    tv.setTextColor(fg)
+                    tv.text = if (active) "✓ ${pair.first}" else pair.first
+                }
+            }
+            fillOpts.forEach { (value, pair) ->
+                val triple = actionButton(ctx, R.drawable.ic_screen, pair.first, pair.second) {
+                    setFillFn(value)
+                    doRefreshFill()
+                }
+                fillRows[value] = triple
+                fillCard.addView(triple.first)
+            }
+            refreshFill = doRefreshFill
+            column.addView(fillCard)
+        }
 
         // 2. Optional Server URL inline editor (LumiNoxe Cloud/LAN entry)
         var refreshUrl: (() -> Unit)? = null
@@ -743,6 +797,7 @@ object WarmUiKit {
         val refreshAll = {
             refreshMode?.invoke()
             refreshOrient()
+            refreshFill?.invoke()
             refreshUrl?.invoke()
             refreshExtra?.invoke()
             refreshP2p?.invoke()

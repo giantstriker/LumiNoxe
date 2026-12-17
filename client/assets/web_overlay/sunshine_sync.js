@@ -32,12 +32,19 @@
     if (!_ssEnabled) return;
   }
 
+  const IS_DIRECT_GATEWAY = Boolean(window.__LNX_DIRECT_PORTS__);
   const nodeMatch = (location.pathname || "").match(/^\/n\/([^/]+)(?:\/|$)/);
   const NODE_ID = nodeMatch ? decodeURIComponent(nodeMatch[1]) : "";
-  const IS_LAN_HOST = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$)/i.test(location.hostname || "");
-  if (!IS_LAN_HOST && !NODE_ID) return;
+  const IS_LAN_HOST = !IS_DIRECT_GATEWAY && /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$)/i.test(location.hostname || "");
+  if (!IS_DIRECT_GATEWAY && !IS_LAN_HOST && !NODE_ID) return;
 
   function resolveApiConfig() {
+    if (IS_DIRECT_GATEWAY) {
+      return {
+        base: `/lp-api/sunshine`,
+        fetchOpts: { credentials: "same-origin", cache: "no-store" },
+      };
+    }
     if (IS_LAN_HOST) {
       const lanPort = (Number(location.port) || 8091) + 1;
       return {
@@ -148,6 +155,14 @@
       resNative: "原生",
       resCustom: "自定义",
       rangePill: (minK, maxK) => `允许范围 ${minK}–${maxK} Kbps`,
+      directModeTitle: "🔗 Direct P2P 直连参数",
+      directModeTag: "独立 P2P · 无中继/安全模式 · ≤40M · ≤90帧",
+      directModeBanner: "正在配置：🔗 Direct P2P 直连画质参数（最高 40000 Kbps / 90 帧，修改后下次启动串流生效）",
+      matchDeviceRes: "📱 填入本机屏幕比例",
+      screenFillLbl: "画面显示比例（防黑边）",
+      screenFillFill: "铺满屏幕（无黑边 · 推荐）",
+      screenFillCover: "等比裁切（无黑边 · 略裁边缘）",
+      screenFillContain: "原始比例（保留黑边）",
     },
     "zh-TW": {
       connecting: "正在聯動被控端 Sunshine…",
@@ -226,6 +241,14 @@
       resNative: "原生",
       resCustom: "自訂",
       rangePill: (minK, maxK) => `允許範圍 ${minK}–${maxK} Kbps`,
+      directModeTitle: "🔗 Direct P2P 直連參數",
+      directModeTag: "獨立 P2P · 無中繼/安全模式 · ≤40M · ≤90幀",
+      directModeBanner: "正在設定：🔗 Direct P2P 直連畫質參數（最高 40000 Kbps / 90 幀，修改後下次啟動串流生效）",
+      matchDeviceRes: "📱 套用本機螢幕比例",
+      screenFillLbl: "畫面顯示比例（防黑邊）",
+      screenFillFill: "鋪滿螢幕（無黑邊 · 推薦）",
+      screenFillCover: "等比裁切（無黑邊 · 略裁邊緣）",
+      screenFillContain: "原始比例（保留黑邊）",
     },
     en: {
       connecting: "Syncing with host Sunshine…",
@@ -304,6 +327,14 @@
       resNative: "Native",
       resCustom: "Custom",
       rangePill: (minK, maxK) => `Range ${minK}–${maxK} Kbps`,
+      directModeTitle: "🔗 Direct P2P Settings",
+      directModeTag: "Standalone P2P · No Relay/Safe · ≤40M · ≤90fps",
+      directModeBanner: "Editing: 🔗 Direct P2P Profile (max 40000 Kbps / 90 FPS — no relay or Safe Mode)",
+      matchDeviceRes: "📱 Match Screen Aspect",
+      screenFillLbl: "Screen Fit (Anti-Black-Bar)",
+      screenFillFill: "Stretch Fill (Full Screen · Recommended)",
+      screenFillCover: "Aspect Cover (Crop Edges)",
+      screenFillContain: "Original Aspect (Letterbox)",
     },
     ja: {
       connecting: "ホスト Sunshine と連動中…",
@@ -382,6 +413,14 @@
       resNative: "ネイティブ",
       resCustom: "カスタム",
       rangePill: (minK, maxK) => `範囲 ${minK}–${maxK} Kbps`,
+      directModeTitle: "🔗 Direct P2P 直結設定",
+      directModeTag: "独立 P2P · 中継/セーフなし · ≤40M · ≤90fps",
+      directModeBanner: "設定中：🔗 Direct P2P 直結プロファイル（最大 40000 Kbps / 90 FPS）",
+      matchDeviceRes: "📱 画面比率に合わせる",
+      screenFillLbl: "画面表示（黒帯対策）",
+      screenFillFill: "全画面引き伸ばし（黒帯なし・推奨）",
+      screenFillCover: "アスペクト比維持（余白なし）",
+      screenFillContain: "元の比率（黒帯あり）",
     },
   };
 
@@ -903,6 +942,7 @@
       "lp-set-conn-pref": "WebRTC 帧速模式下的网络路径偏好：直连优先（弱网优先降码保 P2P，不消耗云端中转）、体验优先（P2P 严重受限时提示切 TURN）、仅限直连（严禁走任何云端中继）。",
       "lp-set-abr": "开启后，串流中检测到持续丢包或缓冲膨胀（Bufferbloat）时自动微调 Sunshine 实时码率，网络恢复后再平滑抬回目标码率。",
       "lp-set-p2p-auto": "当帧速模式当前经 TURN/WSS 中转且后台探测到 P2P 直连已恢复时，自动触发升级重连（关闭时仅顶部弹窗提示，由您手动点击确认）。",
+      "lp-set-screen-fill": "消除手机/宽屏串流两侧黑边：「铺满屏幕」直接适配全面屏无黑边且触控坐标1:1精准；「等比裁切」保持比例填满屏幕（会略裁上下/左右边缘）；「原始比例」保留传统黑边。",
       language: "设置 Moonlight Web 网页界面的显示语言。",
       enterFullscreenOnStreamStart: "启动串流时一次性自动全屏（由 LumiNoxe 在点击启动时直接全屏，退出后不再强制拉回）。",
       toggleFullscreenWithKeybind: "已内置 F11 快捷键随时切换全屏；勾选此项仅额外保留原版 Ctrl + Shift + I 组合键。",
@@ -947,6 +987,7 @@
       "lp-set-conn-pref": "WebRTC route preference: P2P First (preserve direct P2P), Quality First (allow TURN fallback on severe throttling), or P2P Only (forbid relay).",
       "lp-set-abr": "Automatically adjust Sunshine runtime bitrate when packet loss or bufferbloat is detected, and smoothly recover when clear.",
       "lp-set-p2p-auto": "Automatically upgrade from TURN/WSS back to direct P2P when background probing detects a direct path (otherwise shows a confirmation pill).",
+      "lp-set-screen-fill": "Eliminate mobile/ultrawide black borders: Stretch Fill fills the full viewport cleanly with accurate 1:1 touch mapping; Aspect Cover crops edges cleanly; Original preserves letterbox borders.",
       language: "Web UI display language.",
       enterFullscreenOnStreamStart: "Automatically enter fullscreen when streaming starts.",
       toggleFullscreenWithKeybind: "F11 toggles fullscreen by default (built-in); enabling this also keeps legacy Ctrl + Shift + I.",
@@ -1288,7 +1329,9 @@
     }
 
     function hideNativeSingleModeVideoRows() {
-      ["bitrate", "fps", "videoSize", "videoSizeWidth", "videoSizeHeight"].forEach((id) => {
+      const hideIds = ["bitrate", "fps", "videoSize", "videoSizeWidth", "videoSizeHeight"];
+      if (IS_DIRECT_GATEWAY) hideIds.push("transport", "dataTransport");
+      hideIds.forEach((id) => {
         const row = findSettingRowById(id);
         if (row) {
           row.classList.add("lp-native-video-hidden");
@@ -1298,7 +1341,7 @@
     }
 
     function syncTransportControlSilently(mode, dtVal) {
-      const targetDt = mode === "safe" ? "websocket" : (dtVal === "webrtc" ? "webrtc" : "auto");
+      const targetDt = (IS_DIRECT_GATEWAY || mode === "p2p") ? "webrtc" : (mode === "safe" ? "websocket" : (dtVal === "webrtc" ? "webrtc" : "auto"));
       const dtEl = settingsEl.querySelector("#transport") || settingsEl.querySelector("#dataTransport");
       if (!dtEl || String(dtEl.value) === targetDt) return;
       syncingTransportDom = true;
@@ -1321,6 +1364,12 @@
       const apiP = getModeProfilesApi();
       if (!apiP) return;
       const T = getT();
+      if (IS_DIRECT_GATEWAY) {
+        const p2pProf = apiP.getProfile("p2p");
+        const directSumEl = modeProfBar.querySelector('[data-lp-direct-summary="1"]');
+        if (directSumEl) directSumEl.textContent = apiP.formatSummary(p2pProf, "p2p");
+        return;
+      }
       if (mode === "fps" || mode === "p2p") {
         const relayProf = apiP.getProfile("fps");
         const p2pProf = apiP.getProfile("p2p");
@@ -1355,6 +1404,11 @@
 
     function updateModeActiveVisuals(activeMode) {
       if (!modeProfBar) return;
+      if (IS_DIRECT_GATEWAY) {
+        const pPanel = modePanels.p2p && modePanels.p2p.root;
+        if (pPanel) pPanel.classList.add("active");
+        return;
+      }
       const T = getT();
       ["fps", "safe"].forEach((m) => {
         const btn = modeProfBar.querySelector(`[data-lp-mode-tab="${m}"]`);
@@ -1531,12 +1585,14 @@
       wRow.appendChild(wInput);
       panel.appendChild(wRow);
 
-      // 5. Dedicated Custom Height Row
+      // 5. Dedicated Custom Height Row + 1-click Match Screen Aspect button
       const hRow = document.createElement("div");
       hRow.className = "input-div";
       const hLbl = document.createElement("label");
       hLbl.htmlFor = `lp-mp-${profileKey}-height`;
       hLbl.textContent = T.lblHeight;
+      const hRight = document.createElement("div");
+      hRight.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;";
       const hInput = document.createElement("input");
       hInput.id = `lp-mp-${profileKey}-height`;
       hInput.type = "number";
@@ -1545,15 +1601,50 @@
       hInput.step = "1";
       hInput.value = String(prof.videoSizeCustom.height);
       hInput.disabled = prof.videoSize !== "custom";
+      const matchBtn = document.createElement("button");
+      matchBtn.type = "button";
+      matchBtn.className = "lp-sun-mini-btn";
+      matchBtn.textContent = T.matchDeviceRes;
+      matchBtn.style.cssText = "font-size:11.5px;padding:5px 9px;white-space:nowrap;";
+      matchBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const sw = Math.max(Number(window.screen && window.screen.width) || 1920, Number(window.screen && window.screen.height) || 1080);
+        const sh = Math.min(Number(window.screen && window.screen.width) || 1920, Number(window.screen && window.screen.height) || 1080);
+        const dpr = Math.min(Math.max(Number(window.devicePixelRatio) || 1, 1), 3);
+        let pw = Math.round(sw * dpr);
+        let ph = Math.round(sh * dpr);
+        if (pw > 2560) {
+          const scale = 2560 / pw;
+          pw = Math.round(pw * scale);
+          ph = Math.round(ph * scale);
+        }
+        pw = Math.max(320, pw - (pw % 2));
+        ph = Math.max(240, ph - (ph % 2));
+        resSelect.value = "custom";
+        wInput.disabled = false;
+        hInput.disabled = false;
+        wInput.value = String(pw);
+        hInput.value = String(ph);
+        commitThisProfile({ videoSize: "custom", videoSizeCustom: { width: pw, height: ph } });
+      });
+      hRight.appendChild(hInput);
+      hRight.appendChild(matchBtn);
       hRow.appendChild(hLbl);
-      hRow.appendChild(hInput);
+      hRow.appendChild(hRight);
       panel.appendChild(hRow);
 
       function commitThisProfile(fields) {
         const saved = apiP.saveModeProfile(profileKey, fields);
-        const ownerMode = profileKey === "safe" ? "safe" : "fps";
-        if (apiP.getMode() === ownerMode && profileKey !== "p2p") {
-          apiP.applyModeToMlSettings(ownerMode);
+        if (IS_DIRECT_GATEWAY) {
+          if (profileKey === "p2p") {
+            apiP.applyModeToMlSettings("p2p");
+          }
+        } else {
+          const ownerMode = profileKey === "safe" ? "safe" : "fps";
+          if (apiP.getMode() === ownerMode && profileKey !== "p2p") {
+            apiP.applyModeToMlSettings(ownerMode);
+          }
         }
         updateModeTabSummary(profileKey);
         renderTopBar();
@@ -1743,41 +1834,53 @@
         modeProfBar.className = "lp-mode-prof-bar";
         modeProfBar.dataset.lpModeProfBar = "1";
 
-        const tabsDiv = document.createElement("div");
-        tabsDiv.className = "lp-mode-prof-tabs";
+        if (IS_DIRECT_GATEWAY) {
+          const p2pSum = apiP.formatSummary(profiles.p2p, "p2p");
+          const dHead = document.createElement("div");
+          dHead.className = "lp-fps-subtab active sub-p2p";
+          dHead.style.cssText = "cursor:default;pointer-events:none;";
+          dHead.innerHTML =
+            `<span class="lp-fps-subhead"><span class="lp-fps-subtitle">${escapeHtml(T.directModeTitle)}</span><span class="lp-mp-tag">${escapeHtml(T.directModeTag)}</span></span>` +
+            `<span class="lp-fps-subsum" data-lp-direct-summary="1">${escapeHtml(p2pSum)}</span>`;
+          modeProfBar.appendChild(dHead);
+          modeProfBar.appendChild(buildIsolatedProfileFields("p2p", T.directModeBanner, "lp-fps-subpanel sub-p2p active"));
+        } else {
+          const tabsDiv = document.createElement("div");
+          tabsDiv.className = "lp-mode-prof-tabs";
 
-        const tabSpecs = [
-          { m: "fps", title: T.modeProfFpsTitle, tag: T.modeProfFpsTag, sum: "" },
-          { m: "safe", title: T.modeProfSafeTitle, tag: T.modeProfSafeTag, sum: apiP.formatSummary(profiles.safe, "safe") },
-        ];
-        tabSpecs.forEach((sp) => {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = `lp-mode-prof-btn ${sp.m}`;
-          btn.dataset.lpModeTab = sp.m;
-          btn.innerHTML =
-            `<span class="lp-mp-main">` +
-              `<span class="lp-mp-head"><span class="lp-mp-title">${escapeHtml(sp.title)}</span><span class="lp-mp-tag">${escapeHtml(sp.tag)}</span></span>` +
-              `<span class="lp-mp-summary" data-lp-summary="${sp.m}">${escapeHtml(sp.sum)}</span>` +
-            `</span>` +
-            `<span class="lp-mp-badge" data-lp-badge="${sp.m}" style="display:none">✓ ${escapeHtml(T.modeProfActive)}</span>`;
-          btn.addEventListener("click", (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            activateMode(sp.m);
+          const tabSpecs = [
+            { m: "fps", title: T.modeProfFpsTitle, tag: T.modeProfFpsTag, sum: "" },
+            { m: "safe", title: T.modeProfSafeTitle, tag: T.modeProfSafeTag, sum: apiP.formatSummary(profiles.safe, "safe") },
+          ];
+          tabSpecs.forEach((sp) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `lp-mode-prof-btn ${sp.m}`;
+            btn.dataset.lpModeTab = sp.m;
+            btn.innerHTML =
+              `<span class="lp-mp-main">` +
+                `<span class="lp-mp-head"><span class="lp-mp-title">${escapeHtml(sp.title)}</span><span class="lp-mp-tag">${escapeHtml(sp.tag)}</span></span>` +
+                `<span class="lp-mp-summary" data-lp-summary="${sp.m}">${escapeHtml(sp.sum)}</span>` +
+              `</span>` +
+              `<span class="lp-mp-badge" data-lp-badge="${sp.m}" style="display:none">✓ ${escapeHtml(T.modeProfActive)}</span>`;
+            btn.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              activateMode(sp.m);
+            });
+            tabsDiv.appendChild(btn);
           });
-          tabsDiv.appendChild(btn);
-        });
-        modeProfBar.appendChild(tabsDiv);
+          modeProfBar.appendChild(tabsDiv);
 
-        const hintDiv = document.createElement("div");
-        hintDiv.className = "lp-mode-prof-hint";
-        hintDiv.textContent = T.modeProfHint;
-        modeProfBar.appendChild(hintDiv);
+          const hintDiv = document.createElement("div");
+          hintDiv.className = "lp-mode-prof-hint";
+          hintDiv.textContent = T.modeProfHint;
+          modeProfBar.appendChild(hintDiv);
 
-        // Mount isolated FPS (with Relay + P2P sub-mode panels) and Safe panels
-        modeProfBar.appendChild(buildFpsContainerPanel());
-        modeProfBar.appendChild(buildSafePanel());
+          // Mount isolated FPS (with Relay + P2P sub-mode panels) and Safe panels
+          modeProfBar.appendChild(buildFpsContainerPanel());
+          modeProfBar.appendChild(buildSafePanel());
+        }
       }
 
       const bitRow = findSettingRowById("bitrate");
@@ -1786,7 +1889,7 @@
       }
 
       const activeMode = apiP.getMode();
-      ["fps", "p2p", "safe"].forEach((m) => refreshPanelBoundsAndValues(m));
+      (IS_DIRECT_GATEWAY ? ["p2p"] : ["fps", "p2p", "safe"]).forEach((m) => refreshPanelBoundsAndValues(m));
       const applied = apiP.applyModeToMlSettings(activeMode);
       updateModeActiveVisuals(activeMode);
       syncTransportControlSilently(activeMode, applied.mlSettings && applied.mlSettings.dataTransport);
@@ -2122,6 +2225,71 @@
       let curAutoUp = false;
       try { curAutoUp = localStorage.getItem("lp_p2p_auto_upgrade") === "1"; } catch (_e) {}
 
+      const T = getT();
+      let isTouchDev = false;
+      try {
+        isTouchDev = Boolean(
+          window.LumiNoxeAndroid ||
+          (window.parent && window.parent !== window && window.parent.LumiNoxeAndroid) ||
+          /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "") ||
+          (window.matchMedia && window.matchMedia("(pointer: coarse)").matches)
+        );
+      } catch (_fe) {}
+      let curFill = isTouchDev ? "fill" : "contain";
+      try {
+        const storedFill = String(localStorage.getItem("lp_screen_fill_mode_v1") || "").trim().toLowerCase();
+        if (storedFill === "fill" || storedFill === "cover" || storedFill === "contain") {
+          curFill = storedFill;
+        }
+      } catch (_fe2) {}
+      const fillNode = makeSelectDiv(
+        "lp-set-screen-fill",
+        `🖼️ ${T.screenFillLbl}`,
+        [
+          ["fill", T.screenFillFill],
+          ["cover", T.screenFillCover],
+          ["contain", T.screenFillContain],
+        ],
+        curFill,
+        (v) => {
+          const val = (v === "fill" || v === "cover" || v === "contain") ? v : "contain";
+          try { localStorage.setItem("lp_screen_fill_mode_v1", val); } catch (_e) {}
+          try {
+            if (window.LumiNoxeAndroid && typeof window.LumiNoxeAndroid.setScreenFillMode === "function") {
+              window.LumiNoxeAndroid.setScreenFillMode(val);
+            }
+          } catch (_e2) {}
+        }
+      );
+      delete fillNode.dataset.lpSunInline;
+      fillNode.dataset.lpNetAdv = "1";
+      if (!insertAfterAnchor(settingsEl, "#videoSizeHeight", [fillNode])) {
+        if (modeProfBar && modeProfBar.parentElement === settingsEl) {
+          modeProfBar.insertAdjacentElement("afterend", fillNode);
+        } else {
+          settingsEl.appendChild(fillNode);
+        }
+      }
+
+      const abrNode = makeCheckboxDiv("lp-set-abr", L.abrLbl, curAbr, (on) => {
+        try { localStorage.setItem("lp_abr_enabled_v2", on ? "1" : "0"); } catch (_e) {}
+        if (window.__LP_ABR__ && typeof window.__LP_ABR__.setEnabled === "function") {
+          try { window.__LP_ABR__.setEnabled(on); } catch (_e2) {}
+        }
+      });
+
+      if (IS_DIRECT_GATEWAY) {
+        delete abrNode.dataset.lpSunInline;
+        abrNode.dataset.lpNetAdv = "1";
+        const placedDirect =
+          insertAfterAnchor(settingsEl, "#transport", [abrNode]) ||
+          insertAfterAnchor(settingsEl, "#dataTransport", [abrNode]);
+        if (!placedDirect) {
+          settingsEl.appendChild(abrNode);
+        }
+        return;
+      }
+
       const prefNode = makeSelectDiv(
         "lp-set-conn-pref",
         L.prefLbl,
@@ -2139,12 +2307,6 @@
           }
         }
       );
-      const abrNode = makeCheckboxDiv("lp-set-abr", L.abrLbl, curAbr, (on) => {
-        try { localStorage.setItem("lp_abr_enabled_v2", on ? "1" : "0"); } catch (_e) {}
-        if (window.__LP_ABR__ && typeof window.__LP_ABR__.setEnabled === "function") {
-          try { window.__LP_ABR__.setEnabled(on); } catch (_e2) {}
-        }
-      });
       const autoUpNode = makeCheckboxDiv("lp-set-p2p-auto", L.autoUpLbl, curAutoUp, (on) => {
         try { localStorage.setItem("lp_p2p_auto_upgrade", on ? "1" : "0"); } catch (_e) {}
         if (window.__LP_P2P_UPGRADER__ && typeof window.__LP_P2P_UPGRADER__.setAutoUpgrade === "function") {

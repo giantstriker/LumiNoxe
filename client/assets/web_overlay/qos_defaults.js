@@ -2352,6 +2352,7 @@
     }
 
     function getModeFromSettings(ms) {
+      if (isDirectGateway) return "p2p";
       // Authoritative active mode is SELECTED_MODE_KEY so Moonlight Web's native #transport
       // can NEVER accidentally hijack or flip the user's selected mode.
       try {
@@ -2511,7 +2512,7 @@
     }
 
     function applyModeToMlSettings(targetMode, overrides, opts) {
-      var m = targetMode === "safe" ? "safe" : "fps";
+      var m = isDirectGateway ? "p2p" : (targetMode === "safe" ? "safe" : "fps");
       var o = opts || {};
       var all = loadProfiles();
       var prof = overrides ? saveModeProfile(m, overrides) : sanitizeProfile(m, all[m], defaultForMode(m));
@@ -2519,6 +2520,20 @@
       if (m === "safe") {
         ms.dataTransport = "websocket";
         ms.canvasVsync = true;
+      } else if (m === "p2p") {
+        ms.dataTransport = "webrtc";
+        var isApkDirect = false;
+        try {
+          isApkDirect = Boolean(
+            window.LumiNoxeAndroid || (window.parent && window.parent !== window && window.parent.LumiNoxeAndroid)
+          );
+        } catch (_ae1) {}
+        if (
+          ms.canvasRenderer === true &&
+          (isApkDirect || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "") || typeof window.MediaStreamTrackProcessor !== "function")
+        ) {
+          ms.canvasRenderer = false;
+        }
       } else {
         var reqDt = o.transport === "webrtc" ? "webrtc" : (ms.dataTransport === "webrtc" && !o.forceAuto ? "webrtc" : "auto");
         ms.dataTransport = reqDt;
@@ -2544,11 +2559,13 @@
         writeLocalStorageRaw(SETTINGS_KEY, JSON.stringify(ms));
         writeLocalStorageRaw(FLAG_V1, "1");
         writeLocalStorageRaw(SELECTED_MODE_KEY, m);
-        if (m === "fps") {
+        if (m === "fps" && !isDirectGateway) {
           var curPref = String(localStorage.getItem(CONN_PREF_KEY_SHARED) || "");
           if (curPref === "p2p_only" || !curPref) {
             writeLocalStorageRaw(CONN_PREF_KEY_SHARED, "p2p_prefer");
           }
+        } else if (isDirectGateway) {
+          writeLocalStorageRaw(CONN_PREF_KEY_SHARED, "p2p_only");
         }
       } catch (_e) {
       } finally {
@@ -2575,7 +2592,9 @@
               if (parsed && typeof parsed === "object") {
                 var actMode = getModeFromSettings(parsed);
                 var actProf = getProfile(actMode);
-                if (actMode === "safe") {
+                if (isDirectGateway || actMode === "p2p") {
+                  parsed.dataTransport = "webrtc";
+                } else if (actMode === "safe") {
                   parsed.dataTransport = "websocket";
                 } else {
                   parsed.dataTransport = parsed.dataTransport === "webrtc" ? "webrtc" : "auto";
@@ -2612,16 +2631,18 @@
     // On stream.html in FPS mode, automatically select the P2P sub-profile when launching on LAN,
     // after a P2P upgrade reload, or when recent history confirmed P2P (otherwise start with Relay sub-profile).
     try {
-      if (localStorage.getItem(SELECTED_MODE_KEY) === "p2p" && localStorage.getItem(CONN_PREF_KEY_SHARED) === "p2p_only") {
+      if (!isDirectGateway && localStorage.getItem(SELECTED_MODE_KEY) === "p2p" && localStorage.getItem(CONN_PREF_KEY_SHARED) === "p2p_only") {
         writeLocalStorageRaw(CONN_PREF_KEY_SHARED, "p2p_prefer");
+      } else if (isDirectGateway) {
+        writeLocalStorageRaw(CONN_PREF_KEY_SHARED, "p2p_only");
       }
       var bootMs = readMlSettings();
       var bootMode = getModeFromSettings(bootMs);
       var bootProfiles = loadProfiles();
       var isBootStream = /\/stream\.html$/i.test(location.pathname || "");
       var isBootLan = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$)/i.test(location.hostname || "");
-      var bootProfileKey = bootMode;
-      if (bootMode === "fps" && isBootStream) {
+      var bootProfileKey = isDirectGateway ? "p2p" : bootMode;
+      if (!isDirectGateway && bootMode === "fps" && isBootStream) {
         var useP2pSub = false;
         try {
           var stratApi = window.__LP_ICE_STRATEGY__;
@@ -2640,11 +2661,11 @@
         bootProfileKey = useP2pSub ? "p2p" : "fps";
         window.__LP_ACTIVE_FPS_SUBMODE__ = useP2pSub ? "p2p" : "relay";
       } else {
-        window.__LP_ACTIVE_FPS_SUBMODE__ = "relay";
+        window.__LP_ACTIVE_FPS_SUBMODE__ = isDirectGateway ? "p2p" : "relay";
       }
       var bp = bootProfiles[bootProfileKey] || bootProfiles[bootMode];
       if (bp) {
-        var expectedDt = bootMode === "safe" ? "websocket" : (bootMs.dataTransport === "webrtc" ? "webrtc" : "auto");
+        var expectedDt = (isDirectGateway || bootMode === "p2p") ? "webrtc" : (bootMode === "safe" ? "websocket" : (bootMs.dataTransport === "webrtc" ? "webrtc" : "auto"));
         var needsSync =
           String(bootMs.dataTransport || "") !== expectedDt ||
           Number(bootMs.bitrate) !== bp.bitrate ||

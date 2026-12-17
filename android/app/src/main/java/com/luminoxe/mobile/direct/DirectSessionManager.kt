@@ -70,6 +70,8 @@ class DirectSessionManager(
     data class HostHooks(
         val getOrientPref: () -> String,
         val setOrientPref: (String) -> Unit,
+        val getScreenFillMode: (() -> String)? = null,
+        val setScreenFillMode: ((String) -> Unit)? = null,
         val modeConfig: WarmUiKit.ModeConfig? = null,
         val gyroProvider: WarmUiKit.GyroProvider,
         val onPanelVisibility: (Boolean) -> Unit = {},
@@ -962,7 +964,35 @@ class DirectSessionManager(
                 modeConfig = hooks?.modeConfig,
                 getOrientPref = { hooks?.getOrientPref?.invoke() ?: "auto" },
                 onSetOrientPref = { next -> hooks?.setOrientPref?.invoke(next) },
+                getScreenFillMode = hooks?.getScreenFillMode,
+                onSetScreenFillMode = hooks?.setScreenFillMode,
                 buildExtraCards = { col ->
+                    val webSetCard = WarmUiKit.sectionCard(activity)
+                    webSetCard.addView(TextView(activity).apply {
+                        text = "Direct P2P 串流参数（WebUI）"
+                        textSize = 14.5f
+                        setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+                        setTextColor(Palette.INK)
+                        setPadding(0, 0, 0, dp(8))
+                    })
+                    webSetCard.addView(WarmUiKit.actionButton(
+                        activity,
+                        R.drawable.ic_screen,
+                        "调整画质 / 帧率 / 防黑边与编码设置",
+                        "打开简洁 WebUI 设置页（最高 40M · 90 帧，已隐藏中继与安全模式）",
+                        primary = true
+                    ) {
+                        val activeTarget = hosts.firstOrNull { it.hostId == activeHostId && it.origin.isNotEmpty() && it.launchUrl.isNotEmpty() }
+                            ?: hosts.firstOrNull { it.origin.isNotEmpty() && it.launchUrl.isNotEmpty() }
+                        if (activeTarget != null) {
+                            openHostWebSettings(activeTarget)
+                        } else {
+                            Toast.makeText(activity, "请先在「设备」页连接至少一台已绑定电脑", Toast.LENGTH_SHORT).show()
+                            switchTab("devices")
+                        }
+                    }.first)
+                    col.addView(webSetCard)
+
                     val etSetCard = WarmUiKit.sectionCard(activity)
                     etSetCard.addView(TextView(activity).apply {
                         text = "P2P 信令与多主机管理"
@@ -1344,6 +1374,32 @@ class DirectSessionManager(
             .show()
     }
 
+    private fun openHostWebSettings(slot: HostSlot) {
+        if (slot.origin.isEmpty() || slot.launchUrl.isEmpty()) {
+            Toast.makeText(activity, "${slot.label} 尚未建立 P2P 直连，请等待握手完成", Toast.LENGTH_SHORT).show()
+            return
+        }
+        activeHostId = slot.hostId
+        panelRoot?.visibility = View.GONE
+        stopCodeTicker()
+        hostHooks?.onPanelVisibility?.invoke(false)
+        web.onResume()
+        val current = web.url ?: ""
+        val targetBase = slot.launchUrl.substringBefore("#")
+        if (current.startsWith(slot.origin)) {
+            web.evaluateJavascript(
+                "try{sessionStorage.setItem('__lp_open_settings__','1');" +
+                    "var b=document.querySelector('.open-settings,button[aria-label*=\"Settings\"],button[title*=\"设置\"]');" +
+                    "if(b&&!document.querySelector('.settings'))b.click();" +
+                    "else if(!document.querySelector('.settings'))location.href='${targetBase}#settings';" +
+                    "}catch(e){location.href='${targetBase}#settings';}",
+                null
+            )
+        } else {
+            web.loadUrl("${targetBase}#settings")
+        }
+    }
+
     private fun enterHostStream(slot: HostSlot) {
         if (slot.origin.isEmpty() || slot.launchUrl.isEmpty()) {
             Toast.makeText(activity, "${slot.label} 尚未建立 P2P 直连，请等待握手完成", Toast.LENGTH_SHORT).show()
@@ -1354,6 +1410,7 @@ class DirectSessionManager(
         panelRoot?.visibility = View.GONE
         stopCodeTicker()
         hostHooks?.onPanelVisibility?.invoke(false)
+        web.onResume()
         val current = web.url ?: ""
         if (switching || !current.startsWith(slot.origin)) {
             web.loadUrl(slot.launchUrl)

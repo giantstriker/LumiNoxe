@@ -45,6 +45,7 @@ class MainActivity : Activity() {
         private const val KEY_URL = "server_url"
         private const val KEY_ORIENT_PREF = "orient_pref" // "auto" | "landscape" | "portrait"
         private const val KEY_APP_MODE = "app_mode"       // "hub" | "direct"
+        private const val KEY_SCREEN_FILL_MODE = "screen_fill_mode" // "fill" | "cover" | "contain"
     }
 
     private lateinit var rootContainer: FrameLayout
@@ -65,6 +66,29 @@ class MainActivity : Activity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var streamLandscapeActive = false
     private var orientPref = "auto"
+    private var screenFillMode = "fill"
+
+    private fun normalizeScreenFillMode(raw: String?): String {
+        return when ((raw ?: "").trim().lowercase(Locale.US)) {
+            "cover" -> "cover"
+            "contain" -> "contain"
+            else -> "fill"
+        }
+    }
+
+    private fun applyScreenFillModeToWeb(nextRaw: String) {
+        val safe = normalizeScreenFillMode(nextRaw)
+        screenFillMode = safe
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SCREEN_FILL_MODE, safe).apply()
+        val js = "try{localStorage.setItem('lp_screen_fill_mode_v1','$safe');" +
+            "if(document.body&&/(^|\\/)stream\\.html$/i.test(location.pathname||'')){" +
+            "document.body.classList.remove('lp-screen-fill-fill','lp-screen-fill-cover','lp-screen-fill-contain');" +
+            "document.body.classList.add('lp-screen-fill-$safe');" +
+            "}" +
+            "window.dispatchEvent(new Event('resize'));}catch(e){}"
+        runOnUiThread { webView.evaluateJavascript(js, null) }
+    }
 
     private fun isDirectMode(): Boolean = BuildConfig.ENABLE_DIRECT && (!BuildConfig.ENABLE_HUB || appMode == "direct")
 
@@ -91,6 +115,8 @@ class MainActivity : Activity() {
                     applyOrientationPolicy()
                     applyImmersiveFullscreen()
                 },
+                getScreenFillMode = { screenFillMode },
+                setScreenFillMode = { next -> applyScreenFillModeToWeb(next) },
                 modeConfig = modeConfigOrNull(),
                 gyroProvider = WarmUiKit.GyroProvider(
                     getStatusJson = { gyroManager.getStatusJson() },
@@ -168,6 +194,7 @@ class MainActivity : Activity() {
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         orientPref = prefs.getString(KEY_ORIENT_PREF, "auto") ?: "auto"
+        screenFillMode = normalizeScreenFillMode(prefs.getString(KEY_SCREEN_FILL_MODE, "fill"))
         appMode = if (!BuildConfig.ENABLE_HUB) {
             "direct"
         } else {
@@ -249,6 +276,8 @@ class MainActivity : Activity() {
                     applyOrientationPolicy()
                     applyImmersiveFullscreen()
                 },
+                getScreenFillMode = { screenFillMode },
+                onSetScreenFillMode = { next -> applyScreenFillModeToWeb(next) },
                 onReloadPage = {
                     switchTab("overview")
                     webView.reload()
@@ -585,6 +614,27 @@ class MainActivity : Activity() {
                 w.__LP_APK_ORIENT_HOOKED__ = true;
                 var ab = null;
                 try { ab = w.LumiNoxeAndroid || (w.parent && w.parent.LumiNoxeAndroid) || (w.top && w.top.LumiNoxeAndroid); } catch(_){}
+                try {
+                  var docV = w.document;
+                  var headV = docV && (docV.head || docV.documentElement);
+                  if (headV) {
+                    var vm = docV.querySelector('meta[name="viewport"]');
+                    if (!vm) {
+                      vm = docV.createElement('meta');
+                      vm.name = 'viewport';
+                      vm.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+                      headV.appendChild(vm);
+                    } else {
+                      var vc = String(vm.getAttribute('content') || '');
+                      if (!/viewport-fit\s*=\s*cover/i.test(vc)) {
+                        vm.setAttribute('content', vc ? (vc + ', viewport-fit=cover') : 'width=device-width, initial-scale=1.0, viewport-fit=cover');
+                      }
+                    }
+                  }
+                  if (ab && typeof ab.getScreenFillMode === 'function' && w.localStorage && !w.localStorage.getItem('lp_screen_fill_mode_v1')) {
+                    w.localStorage.setItem('lp_screen_fill_mode_v1', String(ab.getScreenFillMode() || 'fill'));
+                  }
+                } catch(_){}
                 if(!ab || typeof ab.setLandscape !== 'function') return;
                 try {
                   if (w.screen && w.screen.orientation) {
@@ -730,6 +780,14 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun getP2PStatusJson(): String = p2pHelper.getStatusJson()
+
+        @JavascriptInterface
+        fun getScreenFillMode(): String = screenFillMode
+
+        @JavascriptInterface
+        fun setScreenFillMode(mode: String) {
+            applyScreenFillModeToWeb(mode)
+        }
 
         @JavascriptInterface
         fun openSettings() {

@@ -286,6 +286,27 @@
   var IS_TOUCH = (navigator.maxTouchPoints > 0) ||
     Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
 
+  // Ensure display cutout / notch edge-to-edge full bleed on mobile viewports (no black side strips)
+  (function ensureViewportFitCover() {
+    if (!IS_ANDROID && !IS_TOUCH) return;
+    try {
+      var head = document.head || document.documentElement;
+      if (!head) return;
+      var meta = document.querySelector('meta[name="viewport"]');
+      if (!meta) {
+        meta = document.createElement("meta");
+        meta.name = "viewport";
+        meta.content = "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover";
+        head.appendChild(meta);
+      } else {
+        var c = String(meta.getAttribute("content") || "");
+        if (!/viewport-fit\s*=\s*cover/i.test(c)) {
+          meta.setAttribute("content", c ? (c + ", viewport-fit=cover") : "width=device-width, initial-scale=1.0, viewport-fit=cover");
+        }
+      }
+    } catch (_ve) {}
+  })();
+
   var UI_TEXT = {
     "zh-CN": {
       title: "🧩 前端插件管理",
@@ -2157,11 +2178,14 @@
     var el = null;
     var r = null;
     var bestArea = 0;
+    var bestObjFit = "";
     for (var i = 0; i < nodes.length; i++) {
       var cand = nodes[i];
+      var candFit = "";
       try {
         var cs = getComputedStyle(cand);
         if (cs.display === "none" || cs.visibility === "hidden") continue;
+        candFit = String(cs.objectFit || "").toLowerCase();
       } catch (_e) {}
       var cr = cand.getBoundingClientRect();
       if (!cr || cr.width < 16 || cr.height < 16) continue;
@@ -2170,6 +2194,7 @@
         bestArea = area;
         el = cand;
         r = cr;
+        bestObjFit = candFit;
       }
     }
     if (!el || !r) return { left: 0, top: 0, width: vw, height: vh };
@@ -2182,7 +2207,7 @@
       ih = el.height || 0;
     }
     var x = r.left, y = r.top, w = r.width, h = r.height;
-    if (iw > 0 && ih > 0) {
+    if (iw > 0 && ih > 0 && bestObjFit !== "fill" && bestObjFit !== "cover") {
       var vidAspect = iw / ih;
       var boxAspect = r.width / r.height;
       if (boxAspect > vidAspect + 0.001) {
