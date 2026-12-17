@@ -17,10 +17,6 @@ import time
 import unicodedata
 import tkinter as tk
 from tkinter import messagebox
-try:
-    from tkinter import font as tkfont
-except Exception:
-    tkfont = None
 import webbrowser
 from pathlib import Path
 
@@ -29,15 +25,7 @@ try:
     import pystray
 except ImportError:
     pystray = None
-try:
-    import segno
-except ImportError:
-    segno = None
 from PIL import Image, ImageTk
-try:
-    from PIL import ImageDraw
-except Exception:
-    ImageDraw = None
 
 from .. import __version__ as _CLIENT_VERSION, ota_updater
 from ..config_store import ClientConfig, app_base_dir, dpapi_protect, load_config, save_config
@@ -45,8 +33,9 @@ from ..installer import auto_pair, install_moonlight, install_sunshine, resource
 from ..service_manager import (ManagedMoonlightWeb, ManagedSunshine,
                                get_sunshine_ports)
 from ..tunnel import EmbeddedTunnelClient
-from ..ui import PALETTE as _BASE_PALETTE, _RasterDraw, _measure_text_px, _rounded_pts
-from . import auth, bootstrap, gateway, overlay, session, transport
+from ..ui import (PALETTE as _BASE_PALETTE, ModeSwitchBar, PillBadge,
+                  PillButton, _SegmentedTabHost, _make_icons as _ui_make_icons)
+from . import auth, bootstrap, gateway, overlay, qrgen, session, transport
 
 ROOT = Path(os.environ['LOCALAPPDATA']) / 'LumiNoxe-Direct'
 STATE = ROOT / 'profile.dpapi'
@@ -151,221 +140,12 @@ async def host(state, user, password, wan, notify, persist=save, on_rename=None,
 
 
 def _make_icons():
-    """Render crisp 4x supersampled Sunshine & vector UI icons (with _RasterDraw fallback)."""
-    out = {}
-    lanczos = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', 1)
-
-    def build(size, fn):
-        scale = 4
-        side = size * scale
-        if ImageDraw is not None:
-            img = Image.new('RGBA', (side, side), (0, 0, 0, 0))
-            fn(ImageDraw.Draw(img), side)
-        else:
-            rd = _RasterDraw(side, side)
-            fn(rd, side)
-            img = Image.frombytes('RGBA', (side, side), bytes(rd.buf))
-        resized = img.resize((size, size), lanczos)
-        return ImageTk.PhotoImage(resized)
-
-    def draw_sunshine(d, s):
-        cx = cy = s / 2
-        for i in range(8):
-            ang = math.radians(i * 45)
-            dx, dy = math.cos(ang), math.sin(ang)
-            px, py = -dy, dx
-            r0, r1 = s * 0.31, s * 0.47
-            w = s * 0.065
-            d.polygon([
-                (cx + dx * r1, cy + dy * r1),
-                (cx + dx * r0 - px * w, cy + dy * r0 - py * w),
-                (cx + dx * r0 + px * w, cy + dy * r0 + py * w),
-            ], fill=PALETTE['CLAY'])
-        d.ellipse([s * 0.24, s * 0.24, s * 0.76, s * 0.76], fill='#F09A3E')
-        d.ellipse([s * 0.33, s * 0.33, s * 0.67, s * 0.67], fill='#FFD88A')
-
-    def draw_pc(d, s):
-        lw = max(4, s // 14)
-        d.rounded_rectangle([s * 0.10, s * 0.16, s * 0.90, s * 0.70], radius=s * 0.10,
-                            fill=PALETTE['PEACH'], outline=PALETTE['INK'], width=lw)
-        d.rounded_rectangle([s * 0.22, s * 0.28, s * 0.78, s * 0.58], radius=s * 0.05, fill=PALETTE['CARD'])
-        d.ellipse([s * 0.43, s * 0.36, s * 0.57, s * 0.50], fill=PALETTE['CLAY'])
-        d.line([s * 0.50, s * 0.70, s * 0.50, s * 0.84], fill=PALETTE['INK'], width=lw)
-        d.line([s * 0.30, s * 0.84, s * 0.70, s * 0.84], fill=PALETTE['INK'], width=lw)
-
-    def draw_android(d, s):
-        lw = max(3, s // 16)
-        d.line([s * 0.34, s * 0.30, s * 0.25, s * 0.16], fill=PALETTE['GREEN'], width=lw)
-        d.line([s * 0.66, s * 0.30, s * 0.75, s * 0.16], fill=PALETTE['GREEN'], width=lw)
-        d.arc([s * 0.20, s * 0.24, s * 0.80, s * 0.76], start=180, end=360, fill=PALETTE['GREEN'], width=max(4, s // 7))
-        d.rounded_rectangle([s * 0.20, s * 0.48, s * 0.80, s * 0.84], radius=s * 0.08, fill=PALETTE['GREEN'])
-        ew = s * 0.055
-        d.ellipse([s * 0.36 - ew, s * 0.39 - ew, s * 0.36 + ew, s * 0.39 + ew], fill=PALETTE['WHITE'])
-        d.ellipse([s * 0.64 - ew, s * 0.39 - ew, s * 0.64 + ew, s * 0.39 + ew], fill=PALETTE['WHITE'])
-
-    def draw_bolt(color):
-        def _fn(d, s):
-            pts = [
-                (s * 0.56, s * 0.10), (s * 0.24, s * 0.54), (s * 0.48, s * 0.54),
-                (s * 0.42, s * 0.90), (s * 0.76, s * 0.44), (s * 0.52, s * 0.44),
-            ]
-            d.polygon(pts, fill=color)
-        return _fn
-
-    def draw_qr(color):
-        def _fn(d, s):
-            lw = max(3, s // 14)
-            for (x, y) in ((0.14, 0.14), (0.56, 0.14), (0.14, 0.56)):
-                d.rounded_rectangle([s * x, s * y, s * (x + 0.30), s * (y + 0.30)], radius=s * 0.05, outline=color, width=lw)
-                d.rectangle([s * (x + 0.10), s * (y + 0.10), s * (x + 0.20), s * (y + 0.20)], fill=color)
-            d.rectangle([s * 0.58, s * 0.58, s * 0.70, s * 0.70], fill=color)
-            d.rectangle([s * 0.74, s * 0.74, s * 0.86, s * 0.86], fill=color)
-        return _fn
-
-    def draw_nodes(color):
-        def _fn(d, s):
-            lw = max(3, s // 14)
-            for y in (0.18, 0.54):
-                d.rounded_rectangle([s * 0.14, s * y, s * 0.86, s * (y + 0.26)], radius=s * 0.07, outline=color, width=lw)
-                d.ellipse([s * 0.24, s * (y + 0.08), s * 0.34, s * (y + 0.18)], fill=PALETTE['CLAY'])
-        return _fn
-
-    def draw_refresh(color):
-        def _fn(d, s):
-            lw = max(3, s // 14)
-            d.arc([s * 0.16, s * 0.16, s * 0.84, s * 0.84], start=35, end=310, fill=color, width=lw)
-            d.polygon([(s * 0.84, s * 0.16), (s * 0.84, s * 0.44), (s * 0.58, s * 0.36)], fill=color)
-        return _fn
-
-    def draw_stop(color):
-        def _fn(d, s):
-            d.rounded_rectangle([s * 0.22, s * 0.22, s * 0.78, s * 0.78], radius=s * 0.14, fill=color)
-        return _fn
-
-    out['sunshine'] = build(32, draw_sunshine)
-    out['pc'] = build(38, draw_pc)
-    out['pc_sm'] = build(20, draw_pc)
-    out['android'] = build(38, draw_android)
-    out['bolt_white'] = build(16, draw_bolt(PALETTE['WHITE']))
-    out['qr_ink'] = build(16, draw_qr(PALETTE['INK']))
-    out['pc_ink'] = build(16, draw_pc)
-    out['nodes_ink'] = build(16, draw_nodes(PALETTE['INK']))
-    out['refresh_ink'] = build(15, draw_refresh(PALETTE['INK']))
-    out['stop_red'] = build(15, draw_stop(PALETTE['RED']))
-    return out
-
-
-class PillBadge(tk.Canvas):
-    """Smooth rounded status capsule matching APK status pills."""
-
-    def __init__(self, parent, text='', bg=PALETTE['OAT'], fg=PALETTE['INK'], border=None, height=26, font=('Segoe UI', 9, 'bold')):
-        super().__init__(parent, height=height, width=120, bg=parent.cget('bg'), highlightthickness=0, bd=0)
-        self._text = text
-        self._bg = bg
-        self._fg = fg
-        self._border = border
-        self._font = font
-        self._height = height
-        self.bind('<Configure>', lambda _e: self._draw())
-        self.set_badge(text, bg, fg, border)
-
-    def set_badge(self, text, bg, fg, border=None):
-        self._text = text
-        self._bg = bg
-        self._fg = fg
-        self._border = border
-        text_w = _measure_text_px(self, self._font, text, fallback_char_px=10)
-        self.configure(width=max(72, text_w + 26))
-        self._draw()
-
-    def _draw(self):
-        self.delete('all')
-        w = max(int(self.winfo_width() or self['width']), 40)
-        h = max(int(self.winfo_height() or self._height), 22)
-        outline = self._border or self._bg
-        self.create_polygon(_rounded_pts(1, 1, w - 2, h - 2, h / 2), smooth=True, fill=self._bg, outline=outline, width=1.1)
-        self.create_text(w / 2, h / 2, text=self._text, fill=self._fg, font=self._font)
-
-
-class PillButton(tk.Canvas):
-    """Tactile rounded capsule button matching APK UI buttons."""
-
-    def __init__(self, parent, text, command, *, bg, hover_bg, fg, border=None, icon=None,
-                 height=40, radius=12, font=('Segoe UI', 10, 'bold'), width=None):
-        super().__init__(
-            parent, height=height, width=width or 140,
-            bg=parent.cget('bg'), highlightthickness=0, bd=0, cursor='hand2',
-        )
-        self._text = text
-        self._cmd = command
-        self._bg = bg
-        self._hover_bg = hover_bg
-        self._fg = fg
-        self._border = border
-        self._icon = icon
-        self._radius = radius
-        self._font = font
-        self._hover = False
-        self._enabled = True
-        self.bind('<Configure>', lambda _e: self._draw())
-        self.bind('<Enter>', self._on_enter)
-        self.bind('<Leave>', self._on_leave)
-        self.bind('<ButtonRelease-1>', self._on_release)
-
-    def configure_style(self, *, text=None, bg=None, hover_bg=None, fg=None, border=..., icon=...):
-        if text is not None:
-            self._text = text
-        if bg is not None:
-            self._bg = bg
-        if hover_bg is not None:
-            self._hover_bg = hover_bg
-        if fg is not None:
-            self._fg = fg
-        if border is not ...:
-            self._border = border
-        if icon is not ...:
-            self._icon = icon
-        self._draw()
-
-    def set_enabled(self, enabled):
-        self._enabled = bool(enabled)
-        self.configure(cursor='hand2' if self._enabled else 'arrow')
-        self._draw()
-
-    def _on_enter(self, _e):
-        if self._enabled:
-            self._hover = True
-            self._draw()
-
-    def _on_leave(self, _e):
-        if self._hover:
-            self._hover = False
-            self._draw()
-
-    def _on_release(self, e):
-        if not self._enabled or not self._cmd:
-            return
-        if 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height():
-            self._cmd()
-
-    def _draw(self):
-        self.delete('all')
-        w = max(self.winfo_width(), 24)
-        h = max(self.winfo_height(), 24)
-        fill = PALETTE['OAT'] if not self._enabled else (self._hover_bg if self._hover else self._bg)
-        outline = PALETTE['LINE'] if not self._enabled else (self._border or fill)
-        fg = PALETTE['MUTED'] if not self._enabled else self._fg
-        self.create_polygon(_rounded_pts(1, 1, w - 2, h - 2, self._radius), smooth=True, fill=fill, outline=outline, width=1.2)
-        if self._icon is not None:
-            text_px = _measure_text_px(self, self._font, self._text, fallback_char_px=12)
-            gap = 8
-            icon_w = 18
-            total = icon_w + gap + text_px
-            ix = max(16.0, (w - total) / 2.0 + icon_w / 2.0)
-            self.create_image(ix, h / 2, image=self._icon, anchor='center')
-            self.create_text(ix + icon_w / 2.0 + gap, h / 2, text=self._text, fill=fg, font=self._font, anchor='w')
-        else:
-            self.create_text(w / 2, h / 2, text=self._text, fill=fg, font=self._font, anchor='center')
+    """Reuse unified UI icons cleanly and map Direct keys."""
+    icons = _ui_make_icons()
+    icons.setdefault('pc', icons.get('pc_lg', icons.get('pc')))
+    icons.setdefault('android', icons.get('android_lg', icons.get('sunshine')))
+    icons.setdefault('pc_sm', icons.get('pc_ink', icons.get('pc')))
+    return icons
 
 
 def _apply_ico(win):
@@ -482,16 +262,30 @@ def _prevent_background_throttling():
 
 
 class Desktop:
-    def __init__(self):
-        self.root = tk.Tk()
-        self.root.title('LumiNoxe Direct')
-        self.root.configure(bg=PALETTE['PAPER'])
-        self.root.minsize(520, 720)
-        self.root.geometry('540x820')
-        self.root.protocol('WM_DELETE_WINDOW', self.hide_to_tray)
-        _apply_ico(self.root)
+    def __init__(self, master=None, container=None, on_switch_hub=None, on_quit_app=None, shared_icons=None):
+        self._embedded = master is not None
+        self._on_switch_hub = on_switch_hub
+        self._on_quit_app = on_quit_app
+        if master is None:
+            self.root = tk.Tk()
+            self.root.title('LumiNoxe Direct')
+            self.root.configure(bg=PALETTE['PAPER'])
+            self.root.minsize(730, 660)
+            self.root.geometry('790x760')
+            self.root.protocol('WM_DELETE_WINDOW', self.hide_to_tray)
+            _apply_ico(self.root)
+            self._host_parent = self.root
+        else:
+            self.root = master
+            self._host_parent = container or master
 
-        self._icons = _make_icons()
+        if shared_icons is not None:
+            self._icons = dict(shared_icons)
+            self._icons.setdefault('pc', self._icons.get('pc_lg', self._icons.get('pc')))
+            self._icons.setdefault('android', self._icons.get('android_lg', self._icons.get('sunshine')))
+            self._icons.setdefault('pc_sm', self._icons.get('pc_ink', self._icons.get('pc')))
+        else:
+            self._icons = _make_icons()
         self.running = True
         self._tray_icon = None
         self._tray_notified = False
@@ -545,283 +339,349 @@ class Desktop:
         self.mode = 'host'
         self.probe_results = []
         self.scan_in_progress = False
+        self._logs = []
+        self._log_box = None
 
-        outer_wrap = tk.Frame(self.root, bg=PALETTE['PAPER'])
-        outer_wrap.pack(fill='both', expand=True)
-        canvas = tk.Canvas(outer_wrap, bg=PALETTE['PAPER'], highlightthickness=0, bd=0)
-        vsb = tk.Scrollbar(outer_wrap, orient='vertical', command=canvas.yview)
-        canvas.configure(yscrollcommand=vsb.set)
-        canvas.pack(side='left', fill='both', expand=True)
-        vsb.pack(side='right', fill='y')
+        # ---- Unified Header matching Hub (ui.py _build_header, 82px) ----
+        hdr = tk.Frame(self._host_parent, bg=PALETTE['PAPER'], height=82)
+        hdr.pack(fill='x', side='top', padx=14, pady=(10, 4))
+        hdr.pack_propagate(False)
 
-        panel = tk.Frame(canvas, bg=PALETTE['PAPER'], padx=20, pady=18)
-        win_id = canvas.create_window((0, 0), window=panel, anchor='nw')
-        panel.bind('<Configure>', lambda _e: canvas.configure(scrollregion=canvas.bbox('all')))
-        canvas.bind('<Configure>', lambda e: canvas.itemconfigure(win_id, width=e.width))
-
-        def _on_wheel(e):
-            if isinstance(e.widget, tk.Text):
-                return
-            with _suppress_tk():
-                canvas.yview_scroll(int(-1 * (e.delta / 120)), 'units')
-
-        panel.bind('<MouseWheel>', _on_wheel)
-        canvas.bind('<MouseWheel>', _on_wheel)
-
-        # Header
-        hdr = tk.Frame(panel, bg=PALETTE['PAPER'])
-        hdr.pack(fill='x', pady=(0, 12))
-        tk.Label(hdr, image=self._icons['sunshine'], bg=PALETTE['PAPER']).pack(side='left', padx=(0, 10))
-        hdr_right = tk.Frame(hdr, bg=PALETTE['PAPER'])
-        hdr_right.pack(side='right')
-        self.header_badge = PillBadge(hdr_right, '● 服务未启动', PALETTE['OAT'], PALETTE['INK'], PALETTE['LINE'], height=28)
-        self.header_badge.pack(side='right')
-        self.upgrade_btn = PillButton(
-            hdr_right, '一键升级', self.apply_pending_ota,
-            bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'],
-            icon=self._icons['bolt_white'], height=28, radius=99, font=('Segoe UI', 8, 'bold'), width=102,
-        )
-        title_col = tk.Frame(hdr, bg=PALETTE['PAPER'])
-        title_col.pack(side='left', fill='x', expand=True)
+        left = tk.Frame(hdr, bg=PALETTE['PAPER'])
+        left.pack(side='left', pady=4)
+        tk.Label(left, image=self._icons['sunshine'], bg=PALETTE['PAPER']).pack(side='left', padx=(0, 10))
+        title_col = tk.Frame(left, bg=PALETTE['PAPER'])
+        title_col.pack(side='left')
         title_row = tk.Frame(title_col, bg=PALETTE['PAPER'])
         title_row.pack(anchor='w')
         tk.Label(title_row, text='LumiNoxe Direct', bg=PALETTE['PAPER'], fg=PALETTE['INK'],
-                 font=('Georgia', 17, 'bold')).pack(side='left')
+                 font=('Georgia', 16, 'bold')).pack(side='left')
         self.version_lbl = tk.Label(
             title_row, text=f'v{ota_updater.BUILD_DATE}', bg=PALETTE['PAPER'], fg=PALETTE['MUTED'],
-            font=('Segoe UI', 8),
+            font=('Microsoft YaHei UI', 8),
         )
-        self.version_lbl.pack(side='left', padx=(6, 0), pady=(5, 0))
-        tk.Label(title_col, text='端到端加密 P2P 串流控制台', bg=PALETTE['PAPER'], fg=PALETTE['MUTED'],
-                 font=('Segoe UI', 9)).pack(anchor='w')
+        self.version_lbl.pack(side='left', padx=(6, 0), pady=(4, 0))
+        tk.Label(title_col, text='去中心化端到端加密 P2P 串流控制台', bg=PALETTE['PAPER'], fg=PALETTE['MUTED'],
+                 font=('Microsoft YaHei UI', 8)).pack(anchor='w')
 
-        # Segmented Mode Switcher
-        seg_wrap = tk.Frame(panel, bg=PALETTE['OAT'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=4, pady=4)
-        seg_wrap.pack(fill='x', pady=(0, 12))
-        self.tab_host_btn = PillButton(
-            seg_wrap, '被控端模式（主机）', lambda: self._switch_mode('host'),
-            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            height=34, radius=9, font=('Segoe UI', 9, 'bold'),
+        right = tk.Frame(hdr, bg=PALETTE['PAPER'])
+        right.pack(side='right', pady=2)
+        top_row = tk.Frame(right, bg=PALETTE['PAPER'])
+        top_row.pack(anchor='e')
+        self.header_badge = PillBadge(top_row, '● 服务未启动', PALETTE['OAT'], PALETTE['INK'], PALETTE['LINE'], height=26, font=('Microsoft YaHei UI', 8, 'bold'))
+        self.header_badge.pack(side='right', padx=(6, 0))
+        self.upgrade_btn = PillButton(
+            top_row, '一键升级', self.apply_pending_ota,
+            bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'], border=None,
+            icon=self._icons['bolt_white'], height=26, radius=9, font=('Microsoft YaHei UI', 8, 'bold'), width=96,
         )
-        self.tab_host_btn.pack(side='left', fill='x', expand=True, padx=(0, 4))
-        self.tab_remote_btn = PillButton(
-            seg_wrap, '控制端模式（客户端）', lambda: self._switch_mode('remote'),
-            bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['MUTED'], border=None,
-            height=34, radius=9, font=('Segoe UI', 9, 'bold'),
+        self._mode_switch = ModeSwitchBar(
+            top_row, current_mode='direct',
+            on_select=lambda m: self.switch_to_hub_mode() if m == 'hub' else None,
         )
-        self.tab_remote_btn.pack(side='left', fill='x', expand=True)
+        self._mode_switch.pack(side='right')
+
+        pills = tk.Frame(right, bg=PALETTE['PAPER'])
+        pills.pack(anchor='e', pady=(6, 0))
+        self.pc_badge = PillBadge(pills, '主机: 未启动', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=23, min_width=92, font=('Microsoft YaHei UI', 8, 'bold'))
+        self.pc_badge.pack(side='left', padx=(6, 0))
+        self.peer_badge = PillBadge(pills, '授权: 未绑定', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=23, min_width=92, font=('Microsoft YaHei UI', 8, 'bold'))
+        self.peer_badge.pack(side='left', padx=(6, 0))
+        self.et_badge = PillBadge(pills, '信令: 待探测', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=23, min_width=92, font=('Microsoft YaHei UI', 8, 'bold'))
+        self.et_badge.pack(side='left', padx=(6, 0))
+
+        # ---- Unified 3-Tab Segmented Host matching Hub (_SegmentedTabHost) ----
+        def _on_tab(idx):
+            if idx == 0:
+                self.mode = 'host'
+                self.status_sub.set('按步骤顺序完成：服务凭据配置 → 信令节点筛选 → 设备授权配对 → 启动串流服务')
+            elif idx == 1:
+                self.mode = 'remote'
+                self.status_sub.set('选择已绑定 P2P 被控端一键连接，或填入新授权令牌添加设备')
+                self._refresh_remote_hosts()
+                self.scan_remote_hosts()
+
+        self._nb = _SegmentedTabHost(self._host_parent, on_change=_on_tab)
+        self._nb.pack(fill='both', expand=True)
+
+        tab_host_page = tk.Frame(self._nb._slot, bg=PALETTE['PAPER'])
+        tab_remote_page = tk.Frame(self._nb._slot, bg=PALETTE['PAPER'])
+        tab_log_page = tk.Frame(self._nb._slot, bg=PALETTE['PAPER'])
+        self._nb.add(tab_host_page, text='被控主机 · 配置与授权')
+        self._nb.add(tab_remote_page, text='控制端 · 设备与直连')
+        self._nb.add(tab_log_page, text='运行日志 & 遥测')
+
+        def _make_scrollable_tab(page):
+            wrap = tk.Frame(page, bg=PALETTE['PAPER'])
+            wrap.pack(fill='both', expand=True)
+            cvs = tk.Canvas(wrap, bg=PALETTE['PAPER'], highlightthickness=0, bd=0)
+            vsb = tk.Scrollbar(wrap, orient='vertical', command=cvs.yview)
+            cvs.configure(yscrollcommand=vsb.set)
+            body = tk.Frame(cvs, bg=PALETTE['PAPER'], padx=14, pady=4)
+            wid = cvs.create_window((0, 0), window=body, anchor='nw')
+            body.bind('<Configure>', lambda _e, c=cvs: c.configure(scrollregion=c.bbox('all')))
+            cvs.bind('<Configure>', lambda e, c=cvs, w=wid: c.itemconfigure(w, width=e.width))
+            def _wheel(e, c=cvs):
+                if isinstance(e.widget, tk.Text):
+                    return
+                with _suppress_tk():
+                    c.yview_scroll(int(-1 * (e.delta / 120)), 'units')
+            body.bind('<MouseWheel>', _wheel)
+            cvs.bind('<MouseWheel>', _wheel)
+            cvs.pack(side='left', fill='both', expand=True)
+            vsb.pack(side='right', fill='y')
+            return body
+
+        def _make_bottom_bar(page):
+            outer = tk.Frame(page, bg=PALETTE['LINE'], height=62)
+            outer.pack(fill='x', side='bottom')
+            outer.pack_propagate(False)
+            bar = tk.Frame(outer, bg=PALETTE['OAT'], height=61)
+            bar.pack(fill='both', expand=True, pady=(1, 0))
+            bar.pack_propagate(False)
+            return bar
 
         def add_field(parent, label, var, hidden=False):
-            tk.Label(parent, text=label, bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Segoe UI', 9, 'bold')).pack(anchor='w')
+            tk.Label(parent, text=label, bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 9, 'bold')).pack(anchor='w')
             ent = tk.Entry(
                 parent, textvariable=var, show='*' if hidden else '',
                 bg=PALETTE['PAPER'], fg=PALETTE['INK'], relief='flat',
                 highlightbackground=PALETTE['LINE'], highlightcolor=PALETTE['CLAY'], highlightthickness=1,
-                font=('Segoe UI', 9),
+                font=('Microsoft YaHei UI', 9),
             )
-            ent.pack(fill='x', ipady=6, pady=(4, 10))
+            ent.pack(fill='x', ipady=5, pady=(3, 8))
             return ent
 
         def step_title(parent, step_num, title, desc):
             tk.Label(parent, text=f'步骤 {step_num} · {title}', bg=PALETTE['CARD'], fg=PALETTE['INK'],
-                     font=('Segoe UI', 10, 'bold')).pack(anchor='w')
+                     font=('Microsoft YaHei UI', 10, 'bold')).pack(anchor='w')
             tk.Label(parent, text=desc, bg=PALETTE['CARD'], fg=PALETTE['MUTED'],
-                     font=('Segoe UI', 8), wraplength=445, justify='left').pack(anchor='w', pady=(2, 8))
+                     font=('Microsoft YaHei UI', 8), wraplength=690, justify='left').pack(anchor='w', pady=(2, 8))
 
-        # Mode Slots
-        self.mode_slot = tk.Frame(panel, bg=PALETTE['PAPER'])
-        self.mode_slot.pack(fill='x')
-        self.mode_host = tk.Frame(self.mode_slot, bg=PALETTE['PAPER'])
-        self.mode_remote = tk.Frame(self.mode_slot, bg=PALETTE['PAPER'])
+        # Fixed bottom bars matching Hub (ui.py _build_main_tab)
+        host_bar = _make_bottom_bar(tab_host_page)
+        self.start_btn = PillButton(
+            host_bar, '启动串流服务并监听连接', self.start_host,
+            bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'], border=None,
+            icon=self._icons['bolt_white'], height=38, radius=11, font=('Microsoft YaHei UI', 9, 'bold'),
+        )
+        self.start_btn.pack(side='left', padx=(14, 6), pady=11)
+        PillButton(
+            host_bar, '停止服务并断开', self.stop,
+            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons['stop_red'], height=36, radius=10, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=4, pady=12)
+        PillButton(
+            host_bar, '节点探测', self.rescan_peers,
+            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons['refresh_ink'], height=36, radius=10, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=4, pady=12)
+        PillButton(
+            host_bar, '拉取/校验 EasyTier', self.prepare_easytier_manual,
+            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons.get('diag_ink', self._icons['nodes_ink']), height=36, radius=10, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=4, pady=12)
+        PillButton(
+            host_bar, '退出程序', self.quit_app,
+            bg=PALETTE['RED_BG'], hover_bg=PALETTE['RED_HOVER'], fg=PALETTE['RED'], border=PALETTE['RED_BORDER'],
+            icon=self._icons.get('exit_red', self._icons['stop_red']), height=36, radius=10, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='right', padx=(4, 14), pady=12)
 
-        # ==================== HOST MODE (Strict Sequential Streaming Workflow) ====================
-        # Topology Overview Card (only on Host tab)
-        self.topo_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=12)
+        remote_bar = _make_bottom_bar(tab_remote_page)
+        PillButton(
+            remote_bar, '建立 P2P 直连并启动串流', self.start_remote,
+            bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'], border=None,
+            icon=self._icons['bolt_white'], height=38, radius=11, font=('Microsoft YaHei UI', 9, 'bold'),
+        ).pack(side='left', padx=(14, 6), pady=11)
+        PillButton(
+            remote_bar, '中断握手并断开', self.stop,
+            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons['stop_red'], height=36, radius=10, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=4, pady=12)
+        PillButton(
+            remote_bar, '刷新可连主机', self.scan_remote_hosts,
+            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons['refresh_ink'], height=36, radius=10, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=4, pady=12)
+        PillButton(
+            remote_bar, '退出程序', self.quit_app,
+            bg=PALETTE['RED_BG'], hover_bg=PALETTE['RED_HOVER'], fg=PALETTE['RED'], border=PALETTE['RED_BORDER'],
+            icon=self._icons.get('exit_red', self._icons['stop_red']), height=36, radius=10, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='right', padx=(4, 14), pady=12)
+
+        # Scrollable bodies keeping mode_host (5 cards) & mode_remote (3 cards) for test parity
+        self.mode_slot = self._nb._slot
+        self.mode_host = _make_scrollable_tab(tab_host_page)
+        self.mode_remote = _make_scrollable_tab(tab_remote_page)
+
+        # ==================== HOST MODE (5 Cards Inside Tab 0) ====================
+        self.topo_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=16, pady=12)
         self.topo_card.pack(fill='x', pady=(0, 10))
         left_n = tk.Frame(self.topo_card, bg=PALETTE['CARD'])
         left_n.pack(side='left', fill='x', expand=True)
         tk.Label(left_n, image=self._icons['pc'], bg=PALETTE['CARD']).pack()
         tk.Label(left_n, textvariable=self.pc_name_var, bg=PALETTE['CARD'], fg=PALETTE['INK'],
-                 font=('Segoe UI', 9, 'bold')).pack(pady=(3, 1))
+                 font=('Microsoft YaHei UI', 9, 'bold')).pack(pady=(3, 1))
         tk.Label(left_n, textvariable=self.pc_id_var, bg=PALETTE['CARD'], fg=PALETTE['MUTED'],
-                 font=('Consolas', 8)).pack(pady=(0, 3))
-        id_btns = tk.Frame(left_n, bg=PALETTE['CARD'])
-        id_btns.pack()
-        self.pc_badge = PillBadge(id_btns, '未启动', PALETTE['OAT'], PALETTE['MUTED'], height=22, font=('Segoe UI', 8, 'bold'))
-        self.pc_badge.pack(side='left', padx=(0, 4))
+                 font=('Consolas', 8)).pack(pady=(0, 4))
         PillButton(
-            id_btns, '重命名', self.rename_host_dialog,
+            left_n, '重命名本机', self.rename_host_dialog,
             bg=PALETTE['PAPER'], hover_bg=PALETTE['OAT'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            height=22, radius=99, font=('Segoe UI', 8, 'bold'), width=56,
-        ).pack(side='left')
+            height=24, radius=99, font=('Microsoft YaHei UI', 8, 'bold'), width=82,
+        ).pack()
 
         mid_n = tk.Frame(self.topo_card, bg=PALETTE['CARD'])
-        mid_n.pack(side='left', padx=8)
-        PillBadge(mid_n, '⇄  P2P 加密直连  ⇄', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=24, font=('Segoe UI', 8, 'bold')).pack()
+        mid_n.pack(side='left', padx=16)
+        PillBadge(mid_n, '⇄  去中心化 P2P 加密通道  ⇄', PALETTE['OAT'], PALETTE['MUTED'], PALETTE['LINE'], height=26, font=('Microsoft YaHei UI', 8, 'bold')).pack()
 
         right_n = tk.Frame(self.topo_card, bg=PALETTE['CARD'])
         right_n.pack(side='left', fill='x', expand=True)
         tk.Label(right_n, image=self._icons['android'], bg=PALETTE['CARD']).pack()
-        tk.Label(right_n, text='控制端节点 (Mobile/PC)', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Segoe UI', 9, 'bold')).pack(pady=(3, 3))
-        self.peer_badge = PillBadge(right_n, '未授权', PALETTE['PEACH'], PALETTE['RUST'], height=22, font=('Segoe UI', 8, 'bold'))
-        self.peer_badge.pack()
+        tk.Label(right_n, text='控制端节点 (Mobile / PC)', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 9, 'bold')).pack(pady=(3, 3))
+        tk.Label(right_n, textvariable=self.remote_identity_var, bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8)).pack()
 
-        # Step 1: Sunshine Service Credentials
-        cred_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=12)
+        cred_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=16, pady=12)
         cred_card.pack(fill='x', pady=(0, 10))
-        step_title(cred_card, 1, '串流服务端凭据配置', '用于自动化初始化与鉴权本地 Foundation Sunshine 及 Web 网关（由 Windows DPAPI 加密存储）')
+        step_title(cred_card, 1, '串流服务端凭据配置', '用于初始化与鉴权本地 Foundation Sunshine 及 Web 网关（由 Windows DPAPI 加密存储，支持复用 Hub 运行时包）')
         add_field(cred_card, 'Sunshine 管理员账号', self.user)
         add_field(cred_card, 'Sunshine 管理密码', self.password, True)
         tk.Checkbutton(
             cred_card, text='启用广域网 P2P 穿透（未达成 P2P 直连时自动拒绝外网串流）', variable=self.wan,
             bg=PALETTE['CARD'], fg=PALETTE['MUTED'], activebackground=PALETTE['CARD'],
-            selectcolor=PALETTE['PAPER'], font=('Segoe UI', 9),
+            selectcolor=PALETTE['PAPER'], font=('Microsoft YaHei UI', 9),
         ).pack(anchor='w')
 
-        # Step 2: EasyTier Signaling Node Screening
-        et_host_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=12)
+        et_host_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=16, pady=12)
         et_host_card.pack(fill='x', pady=(0, 10))
         et_hdr = tk.Frame(et_host_card, bg=PALETTE['CARD'])
         et_hdr.pack(fill='x')
-        tk.Label(et_hdr, text='步骤 2 · P2P 信令节点筛选 (EasyTier)', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Segoe UI', 10, 'bold')).pack(side='left')
-        self.et_badge = PillBadge(et_hdr, '待探测', PALETTE['OAT'], PALETTE['MUTED'], height=24, font=('Segoe UI', 8, 'bold'))
-        self.et_badge.pack(side='right')
+        tk.Label(et_hdr, text='步骤 2 · P2P 信令节点筛选 (EasyTier)', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 10, 'bold')).pack(side='left')
         self.et_summary = tk.StringVar(value='仅保留低延迟可达的信令中继节点用于 P2P 前置握手，屏蔽不可达节点')
         tk.Label(et_host_card, textvariable=self.et_summary, bg=PALETTE['CARD'], fg=PALETTE['MUTED'],
-                 font=('Segoe UI', 8), wraplength=445, justify='left').pack(anchor='w', pady=(6, 8))
+                 font=('Microsoft YaHei UI', 8), wraplength=690, justify='left').pack(anchor='w', pady=(4, 8))
         et_btns = tk.Frame(et_host_card, bg=PALETTE['CARD'])
         et_btns.pack(fill='x')
         self.et_edit_btn = PillButton(
             et_btns, f'信令节点列表 ({len(self._configured_peers())})', self.edit_peers,
             bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['nodes_ink'], height=36, radius=10, font=('Segoe UI', 9, 'bold'),
+            icon=self._icons['nodes_ink'], height=34, radius=10, font=('Microsoft YaHei UI', 9, 'bold'),
         )
         self.et_edit_btn.pack(side='left', fill='x', expand=True, padx=(0, 8))
         self.et_scan_btn = PillButton(
             et_btns, '执行节点探测', self.rescan_peers,
             bg=PALETTE['PAPER'], hover_bg=PALETTE['OAT'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['refresh_ink'], height=36, radius=10, font=('Segoe UI', 9, 'bold'), width=142,
+            icon=self._icons['refresh_ink'], height=34, radius=10, font=('Microsoft YaHei UI', 9, 'bold'), width=150,
         )
         self.et_scan_btn.pack(side='right')
 
-        # Step 3: Device Authentication & Pairing
-        pair_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=12)
+        pair_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=16, pady=12)
         pair_card.pack(fill='x', pady=(0, 10))
-        step_title(pair_card, 3, '控制端身份授权与配对', '未绑定前令牌按下方有效期过期（推荐更改为更短时间）；任意设备完成首次绑定即永久锁定')
+        step_title(pair_card, 3, '控制端身份授权与配对', '未绑定前令牌按下方有效期过期；任意设备完成首次绑定即永久锁定')
         ttl_row = tk.Frame(pair_card, bg=PALETTE['CARD'])
         ttl_row.pack(fill='x', pady=(0, 8))
-        tk.Label(ttl_row, text='首次绑定有效期', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Segoe UI', 9, 'bold')).pack(side='left')
+        tk.Label(ttl_row, text='首次绑定有效期', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 9, 'bold')).pack(side='left')
         ttl_menu = tk.OptionMenu(
-            ttl_row,
-            self.ticket_ttl_var,
-            *[label for _, label in auth.TICKET_TTL_CHOICES],
+            ttl_row, self.ticket_ttl_var, *[label for _, label in auth.TICKET_TTL_CHOICES],
             command=lambda _val: self._save_ticket_ttl(),
         )
         ttl_menu.configure(
             bg=PALETTE['PAPER'], fg=PALETTE['INK'], activebackground=PALETTE['OAT'], activeforeground=PALETTE['INK'],
-            highlightbackground=PALETTE['LINE'], highlightthickness=1, relief='flat', font=('Segoe UI', 8, 'bold'), bd=0,
+            highlightbackground=PALETTE['LINE'], highlightthickness=1, relief='flat', font=('Microsoft YaHei UI', 8, 'bold'), bd=0,
         )
-        ttl_menu['menu'].configure(bg=PALETTE['CARD'], fg=PALETTE['INK'], activebackground=PALETTE['PEACH'], font=('Segoe UI', 9))
-        ttl_menu.pack(side='right', fill='x', expand=True, padx=(10, 0))
+        ttl_menu['menu'].configure(bg=PALETTE['CARD'], fg=PALETTE['INK'], activebackground=PALETTE['PEACH'], font=('Microsoft YaHei UI', 9))
+        ttl_menu.pack(side='right', fill='x', expand=True, padx=(12, 0))
         pair_row = tk.Frame(pair_card, bg=PALETTE['CARD'])
         pair_row.pack(fill='x')
         PillButton(
             pair_row, '生成移动端配对二维码', lambda: self.issue('phone'),
             bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['qr_ink'], height=38, radius=11, font=('Segoe UI', 9, 'bold'),
+            icon=self._icons['qr_ink'], height=36, radius=10, font=('Microsoft YaHei UI', 9, 'bold'),
         ).pack(side='left', fill='x', expand=True, padx=(0, 8))
         PillButton(
             pair_row, '签发桌面端授权令牌', lambda: self.issue('pc'),
             bg=PALETTE['PAPER'], hover_bg=PALETTE['OAT'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['pc_ink'], height=38, radius=11, font=('Segoe UI', 9, 'bold'),
+            icon=self._icons['pc_ink'], height=36, radius=10, font=('Microsoft YaHei UI', 9, 'bold'),
         ).pack(side='left', fill='x', expand=True)
 
-        # Step 4: Service Lifecycle Control
-        ctrl_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=12)
-        ctrl_card.pack(fill='x', pady=(0, 10))
-        step_title(ctrl_card, 4, '串流服务与 P2P 握手控制', '启动后依次拉起本地媒体编码服务、mDNS/EasyTier 信令监听及 LNXP/LNXD 直连通道')
-        self.start_btn = PillButton(
-            ctrl_card, '启动串流服务并监听连接', self.start_host,
-            bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'],
-            icon=self._icons['bolt_white'], height=42, radius=12, font=('Segoe UI', 10, 'bold'),
-        )
-        self.start_btn.pack(fill='x', pady=(0, 8))
-        PillButton(
-            ctrl_card, '停止服务并断开会话', self.stop,
-            bg=PALETTE['RED_BG'], hover_bg=PALETTE['RED_HOVER'], fg=PALETTE['RED'], border=PALETTE['RED_BORDER'],
-            icon=self._icons['stop_red'], height=38, radius=11, font=('Segoe UI', 9, 'bold'),
-        ).pack(fill='x')
+        ctrl_card = tk.Frame(self.mode_host, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=16, pady=10)
+        ctrl_card.pack(fill='x', pady=(0, 12))
+        tk.Label(ctrl_card, text='当前运行状态', bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8, 'bold')).pack(anchor='w')
+        tk.Label(ctrl_card, textvariable=self.status, bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 9, 'bold'), wraplength=690, justify='left').pack(anchor='w', pady=(2, 0))
+        tk.Label(ctrl_card, textvariable=self.status_sub, bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8), wraplength=690, justify='left').pack(anchor='w', pady=(2, 0))
 
-        # ==================== REMOTE CONTROL MODE (Connectable P2P Hosts + Auth & Launch) ====================
-        # Connectable P2P Remote Hosts Card (compact icons)
-        self.remote_hosts_card = tk.Frame(self.mode_remote, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=12)
+        # ==================== REMOTE CONTROL MODE (3 Cards Inside Tab 1) ====================
+        self.remote_hosts_card = tk.Frame(self.mode_remote, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=16, pady=12)
         self.remote_hosts_card.pack(fill='x', pady=(0, 10))
         rh_hdr = tk.Frame(self.remote_hosts_card, bg=PALETTE['CARD'])
         rh_hdr.pack(fill='x', pady=(0, 8))
-        self.remote_hosts_title = tk.Label(rh_hdr, text='当前可连接的 P2P 被控端', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Segoe UI', 10, 'bold'))
+        self.remote_hosts_title = tk.Label(rh_hdr, text='当前可连接的 P2P 被控端', bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 10, 'bold'))
         self.remote_hosts_title.pack(side='left')
         PillButton(
             rh_hdr, '刷新', self.scan_remote_hosts,
             bg=PALETTE['PAPER'], hover_bg=PALETTE['OAT'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['refresh_ink'], height=26, radius=99, font=('Segoe UI', 8, 'bold'), width=68,
+            icon=self._icons['refresh_ink'], height=26, radius=99, font=('Microsoft YaHei UI', 8, 'bold'), width=72,
         ).pack(side='right')
         self.remote_more_btn = PillButton(
             rh_hdr, '⋮', self._open_remote_overflow_menu,
             bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            height=26, radius=99, font=('Segoe UI', 9, 'bold'), width=52,
+            height=26, radius=99, font=('Microsoft YaHei UI', 9, 'bold'), width=56,
         )
         self.remote_hosts_list = tk.Frame(self.remote_hosts_card, bg=PALETTE['CARD'])
         self.remote_hosts_list.pack(fill='x')
 
-        # Step 1: Host Auth Token & Mobile Verification
-        remote_cred = tk.Frame(self.mode_remote, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=12)
+        remote_cred = tk.Frame(self.mode_remote, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=16, pady=12)
         remote_cred.pack(fill='x', pady=(0, 10))
-        step_title(remote_cred, 1, '新增绑定与动态码验证', '填入被控端签发的桌面端授权令牌（首次或重置后必填）及 8 位动态验证码；已绑定主机可点上方小图标直连')
+        step_title(remote_cred, 1, '新增绑定与动态码验证', '填入被控端签发的桌面端授权令牌（首次或重置后必填）及 8 位动态验证码；已绑定主机可点上方磁贴直连')
         add_field(remote_cred, '被控端一次性授权令牌', self.ticket, True)
         add_field(remote_cred, '移动端 8 位动态验证码（留空则触发在线移动端签名确认）', self.code)
 
-        # Step 2: Establish P2P & Launch Stream
-        remote_ctrl = tk.Frame(self.mode_remote, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=12)
-        remote_ctrl.pack(fill='x', pady=(0, 10))
-        step_title(remote_ctrl, 2, 'P2P 会话建立与串流接入', '完成双向鉴权与 UDP 穿透后，将在本机回环浏览器窗口打开串流会话')
-        PillButton(
-            remote_ctrl, '建立 P2P 直连并启动串流', self.start_remote,
-            bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'], fg=PALETTE['WHITE'],
-            icon=self._icons['bolt_white'], height=42, radius=12, font=('Segoe UI', 10, 'bold'),
-        ).pack(fill='x', pady=(0, 8))
-        PillButton(
-            remote_ctrl, '中断握手并断开连接', self.stop,
-            bg=PALETTE['RED_BG'], hover_bg=PALETTE['RED_HOVER'], fg=PALETTE['RED'], border=PALETTE['RED_BORDER'],
-            icon=self._icons['stop_red'], height=38, radius=11, font=('Segoe UI', 9, 'bold'),
-        ).pack(fill='x')
-        tk.Label(
-            remote_ctrl, textvariable=self.status, bg=PALETTE['CARD'], fg=PALETTE['RUST'],
-            font=('Segoe UI', 8, 'bold'), wraplength=445, justify='left',
-        ).pack(anchor='w', pady=(8, 0))
+        remote_ctrl = tk.Frame(self.mode_remote, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=16, pady=10)
+        remote_ctrl.pack(fill='x', pady=(0, 12))
+        tk.Label(remote_ctrl, text='P2P 会话状态', bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8, 'bold')).pack(anchor='w')
+        tk.Label(remote_ctrl, textvariable=self.status, bg=PALETTE['CARD'], fg=PALETTE['RUST'],
+                 font=('Microsoft YaHei UI', 9, 'bold'), wraplength=690, justify='left').pack(anchor='w', pady=(2, 0))
 
-        # Live Telemetry Status Card
-        self.status_card = tk.Frame(panel, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=12)
-        tk.Label(self.status_card, text='运行状态遥测', bg=PALETTE['CARD'], fg=PALETTE['MUTED'],
-                 font=('Segoe UI', 8, 'bold')).pack(anchor='w')
-        tk.Label(self.status_card, textvariable=self.status, bg=PALETTE['CARD'], fg=PALETTE['INK'],
-                 font=('Segoe UI', 10, 'bold'), wraplength=445, justify='left').pack(anchor='w', pady=(2, 0))
-        tk.Label(self.status_card, textvariable=self.status_sub, bg=PALETTE['CARD'], fg=PALETTE['MUTED'],
-                 font=('Segoe UI', 8), wraplength=445, justify='left').pack(anchor='w', pady=(3, 0))
-        self.status_card.pack(fill='x', pady=(0, 10))
-
-        # Bottom Exit & Mode-Switch Row (explicitly shuts down Direct and returns to Hub or exits)
-        footer = tk.Frame(panel, bg=PALETTE['PAPER'])
-        footer.pack(fill='x')
+        # ==================== LOG & TELEMETRY TAB (Tab 2 matching Hub Log Console) ====================
+        log_top = tk.Frame(tab_log_page, bg=PALETTE['PAPER'])
+        log_top.pack(fill='x', padx=14, pady=(2, 6))
         PillButton(
-            footer, '切换回 Hub 云私服模式', self.switch_to_hub_mode,
-            bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
-            icon=self._icons['refresh_ink'], height=36, radius=10, font=('Segoe UI', 9, 'bold'),
-        ).pack(fill='x', pady=(0, 6))
+            log_top, '复制日志', self._copy_logs,
+            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons.get('copy_ink', self._icons['refresh_ink']), height=30, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=(0, 6))
         PillButton(
-            footer, '退出 Direct（关闭服务与同目录 Sunshine）', self.quit_app,
+            log_top, '清空日志', self._clear_logs,
+            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons.get('trash_ink', self._icons['stop_red']), height=30, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left', padx=(0, 6))
+        PillButton(
+            log_top, '拉取/校验 EasyTier', self.prepare_easytier_manual,
+            bg=PALETTE['CARD'], hover_bg=PALETTE['CARD_HOVER'], fg=PALETTE['INK'], border=PALETTE['LINE'],
+            icon=self._icons['nodes_ink'], height=30, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='left')
+        PillButton(
+            log_top, '退出程序', self.quit_app,
             bg=PALETTE['RED_BG'], hover_bg=PALETTE['RED_HOVER'], fg=PALETTE['RED'], border=PALETTE['RED_BORDER'],
-            icon=self._icons['stop_red'], height=40, radius=10, font=('Segoe UI', 9, 'bold'),
-        ).pack(fill='x')
+            icon=self._icons.get('exit_red', self._icons['stop_red']), height=30, radius=9, font=('Microsoft YaHei UI', 8, 'bold'),
+        ).pack(side='right')
+
+        self.status_card = tk.Frame(tab_log_page, bg=PALETTE['CARD'], highlightbackground=PALETTE['LINE'], highlightthickness=1, padx=14, pady=10)
+        self.status_card.pack(fill='x', padx=14, pady=(0, 8))
+        tk.Label(self.status_card, text='运行状态遥测', bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8, 'bold')).pack(anchor='w')
+        tk.Label(self.status_card, textvariable=self.status, bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Microsoft YaHei UI', 9, 'bold'), wraplength=700, justify='left').pack(anchor='w', pady=(2, 0))
+        tk.Label(self.status_card, textvariable=self.status_sub, bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8), wraplength=700, justify='left').pack(anchor='w', pady=(2, 0))
+
+        con_wrap = tk.Frame(tab_log_page, bg=PALETTE['CONSOLE_BG'], highlightbackground=PALETTE['LINE'], highlightthickness=1)
+        con_wrap.pack(fill='both', expand=True, padx=14, pady=(0, 12))
+        con_vsb = tk.Scrollbar(con_wrap, orient='vertical')
+        self._log_box = tk.Text(
+            con_wrap, bg=PALETTE['CONSOLE_BG'], fg=PALETTE['CONSOLE_FG'], insertbackground=PALETTE['CONSOLE_FG'],
+            relief='flat', bd=0, padx=10, pady=8, font=('Consolas', 9), state='disabled', wrap='word',
+            yscrollcommand=con_vsb.set,
+        )
+        con_vsb.configure(command=self._log_box.yview)
+        self._log_box.pack(side='left', fill='both', expand=True)
+        con_vsb.pack(side='right', fill='y')
 
         self.status.trace_add('write', lambda *_a: self._refresh_badges())
         self._switch_mode('host')
@@ -850,17 +710,13 @@ class Desktop:
 
     def _switch_mode(self, mode):
         self.mode = mode
+        if hasattr(self, '_nb') and self._nb is not None:
+            want_idx = 0 if mode == 'host' else 1
+            if self._nb.select() != want_idx:
+                self._nb.select(want_idx)
         if mode == 'host':
-            self.mode_remote.pack_forget()
-            self.mode_host.pack(fill='x')
-            self.tab_host_btn.configure_style(bg=PALETTE['CARD'], hover_bg=PALETTE['CARD'], fg=PALETTE['INK'], border=PALETTE['LINE'])
-            self.tab_remote_btn.configure_style(bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['MUTED'], border=None)
             self.status_sub.set('按步骤顺序完成：服务凭据配置 → 信令节点筛选 → 设备授权配对 → 启动串流服务')
         else:
-            self.mode_host.pack_forget()
-            self.mode_remote.pack(fill='x')
-            self.tab_remote_btn.configure_style(bg=PALETTE['CARD'], hover_bg=PALETTE['CARD'], fg=PALETTE['INK'], border=PALETTE['LINE'])
-            self.tab_host_btn.configure_style(bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'], fg=PALETTE['MUTED'], border=None)
             self.status_sub.set('选择已绑定 P2P 被控端一键连接，或填入新授权令牌添加设备')
             self._refresh_remote_hosts()
             self.scan_remote_hosts()
@@ -1077,7 +933,48 @@ class Desktop:
 
     def _set_status(self, msg):
         text = str(msg)
-        self._ui(lambda: self.status.set(text))
+        ts = time.strftime('%H:%M:%S')
+        line = f'[{ts}] {text}'
+        self._logs.append(line)
+        if len(self._logs) > 400:
+            self._logs = self._logs[-300:]
+        def apply():
+            self.status.set(text)
+            if self._log_box is not None:
+                with _suppress_tk():
+                    self._log_box.configure(state='normal')
+                    self._log_box.insert('end', line + '\n')
+                    self._log_box.see('end')
+                    self._log_box.configure(state='disabled')
+        self._ui(apply)
+
+    def _copy_logs(self):
+        with _suppress_tk():
+            self.root.clipboard_clear()
+            self.root.clipboard_append('\n'.join(self._logs))
+            self.status.set('已复制 Direct 运行日志到剪贴板')
+
+    def _clear_logs(self):
+        self._logs.clear()
+        if self._log_box is not None:
+            with _suppress_tk():
+                self._log_box.configure(state='normal')
+                self._log_box.delete('1.0', 'end')
+                self._log_box.configure(state='disabled')
+
+    def prepare_easytier_manual(self):
+        self._set_status('正在检查并校验 EasyTier P2P 运行时组件...')
+        def work():
+            try:
+                t = bootstrap.ensure_windows_tier(app_base_dir() / '.runtime' / 'easytier', self._set_status)
+                ready = bool((t.library and Path(t.library).is_file()) or (t.executable and Path(t.executable).is_file()))
+                if ready:
+                    self._set_status('EasyTier 与本地运行时检查完成，可立即启动 P2P 直连')
+                else:
+                    self._set_status('EasyTier 组件未就绪，请检查网络连接后重试')
+            except Exception as exc:
+                self._set_status(f'EasyTier 下载校验失败: {exc}')
+        threading.Thread(target=work, daemon=True).start()
 
     def _drain_ui_queue(self):
         for _ in range(128):
@@ -1218,16 +1115,16 @@ class Desktop:
         st = self.status.get()
         if any(k in st for k in ('已直连', '已建立', '监听 P2P', '等待直连')):
             self.header_badge.set_badge('● 监听运行中', PALETTE['SAGE'], PALETTE['GREEN'])
-            self.pc_badge.set_badge('服务已就绪', PALETTE['SAGE'], PALETTE['GREEN'])
+            self.pc_badge.set_badge('主机: 运行中', PALETTE['SAGE'], PALETTE['GREEN'])
         elif any(k in st for k in ('失败', '缺少', '未就绪', '拒绝', '波动', '鉴权')):
             self.header_badge.set_badge('● 状态异常', PALETTE['RED_BG'], PALETTE['RED'], PALETTE['RED_BORDER'])
-            self.pc_badge.set_badge('服务异常', PALETTE['RED_BG'], PALETTE['RED'], PALETTE['RED_BORDER'])
+            self.pc_badge.set_badge('主机: 异常', PALETTE['RED_BG'], PALETTE['RED'], PALETTE['RED_BORDER'])
         elif self.task is not None or self.host_wanted or '正在' in st:
             self.header_badge.set_badge('● 建链中', PALETTE['PEACH'], PALETTE['RUST'])
-            self.pc_badge.set_badge('初始化中', PALETTE['PEACH'], PALETTE['RUST'])
+            self.pc_badge.set_badge('主机: 启动中', PALETTE['PEACH'], PALETTE['RUST'])
         else:
             self.header_badge.set_badge('● 服务未启动', PALETTE['OAT'], PALETTE['INK'], PALETTE['LINE'])
-            self.pc_badge.set_badge('未启动', PALETTE['OAT'], PALETTE['MUTED'])
+            self.pc_badge.set_badge('主机: 未启动', PALETTE['OAT'], PALETTE['MUTED'])
 
         if 'phone' in self.state and self.state['phone'].get('pub'):
             self.peer_badge.set_badge('已授权配对', PALETTE['SAGE'], PALETTE['GREEN'])
@@ -1238,7 +1135,7 @@ class Desktop:
 
         if self.task is not None:
             self.start_btn.configure_style(
-                text='串流服务与 P2P 监听运行中',
+                text='主机服务监听中',
                 bg=PALETTE['GREEN'], hover_bg=PALETTE['GREEN_HOVER'], fg=PALETTE['WHITE'],
             )
         else:
@@ -1368,27 +1265,30 @@ class Desktop:
         popup.after(250, expire)
 
         if role == 'phone':
-            if segno is not None:
-                out = io.BytesIO()
-                segno.make(ticket).save(out, kind='png', scale=5)
-                popup.qr = ImageTk.PhotoImage(Image.open(out))
-                tk.Label(card, image=popup.qr, bg=PALETTE['CARD']).pack(pady=6)
-            else:
-                tk.Label(
-                    card,
-                    text='当前精简运行环境未内置二维码组件，请直接复制下方配对码。',
-                    bg=PALETTE['PEACH'], fg=PALETTE['RUST'], font=('Segoe UI', 8, 'bold'),
-                    padx=10, pady=8, wraplength=320,
-                ).pack(pady=6)
+            qr_img = qrgen.render_qr_pil(ticket, box_size=5, border=3)
+            popup.qr = ImageTk.PhotoImage(qr_img)
+            tk.Label(card, image=popup.qr, bg=PALETTE['CARD']).pack(pady=6)
             tk.Label(card, text=f'本机名称: {self.state.get("name", "")}  ·  识别 ID: {self.host_id}',
-                     bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Consolas', 8, 'bold')).pack(pady=(2, 2))
+                     bg=PALETTE['CARD'], fg=PALETTE['INK'], font=('Consolas', 8, 'bold')).pack(pady=(2, 4))
+            entry_p = tk.Entry(card, width=48, bg=PALETTE['PAPER'], fg=PALETTE['INK'], relief='flat',
+                               highlightbackground=PALETTE['LINE'], highlightthickness=1, font=('Consolas', 8))
+            entry_p.insert(0, ticket)
+            entry_p.configure(state='readonly')
+            entry_p.pack(fill='x', ipady=5, pady=(2, 6))
+            def copy_phone_ticket():
+                self.root.clipboard_clear()
+                self.root.clipboard_append(ticket)
+                copy_p_btn.configure_style(text='✓ 已复制配对码', bg=PALETTE['SAGE'], hover_bg=PALETTE['SAGE'], fg=PALETTE['GREEN'])
+            copy_p_btn = PillButton(card, '复制配对码', copy_phone_ticket, bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'],
+                                    fg=PALETTE['INK'], border=PALETTE['LINE'], height=32, radius=9, font=('Microsoft YaHei UI', 8, 'bold'))
+            copy_p_btn.pack(fill='x', pady=(0, 4))
             label = '请使用移动端 APK「扫码添加被控主机」扫描此二维码；认证通过后本窗口将自动关闭。'
             if self.user.get().strip() and self.password.get() and not self.task:
                 self.root.after(50, self.start_host)
             elif not self.task:
                 PillButton(wrap, '启动串流服务并监听连接', self.start_host, bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'],
                            fg=PALETTE['WHITE'], icon=self._icons['bolt_white'], height=38, radius=10).pack(fill='x', pady=(10, 0))
-            tk.Label(card, textvariable=self.status, bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Segoe UI', 9)).pack(pady=(6, 0))
+            tk.Label(card, textvariable=self.status, bg=PALETTE['CARD'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 8), wraplength=380, justify='left').pack(pady=(6, 0))
         else:
             entry = tk.Entry(card, width=48, bg=PALETTE['PAPER'], fg=PALETTE['INK'], relief='flat',
                              highlightbackground=PALETTE['LINE'], highlightthickness=1, font=('Consolas', 9))
@@ -1402,7 +1302,7 @@ class Desktop:
                 self.root.clipboard_append(ticket)
                 copy_btn.configure_style(text='✓ 已复制到剪贴板', bg=PALETTE['SAGE'], hover_bg=PALETTE['SAGE'], fg=PALETTE['GREEN'])
             copy_btn = PillButton(card, '复制一次性授权令牌', copy_ticket, bg=PALETTE['OAT'], hover_bg=PALETTE['OAT_HOVER'],
-                                  fg=PALETTE['INK'], border=PALETTE['LINE'], height=34, radius=9, font=('Segoe UI', 9, 'bold'))
+                                  fg=PALETTE['INK'], border=PALETTE['LINE'], height=34, radius=9, font=('Microsoft YaHei UI', 9, 'bold'))
             copy_btn.pack(fill='x')
             if self.user.get().strip() and self.password.get() and not self.task:
                 self.root.after(50, self.start_host)
@@ -1410,7 +1310,7 @@ class Desktop:
                 PillButton(wrap, '启动串流服务并监听连接', self.start_host, bg=PALETTE['CLAY'], hover_bg=PALETTE['CLAY_HOVER'],
                            fg=PALETTE['WHITE'], icon=self._icons['bolt_white'], height=38, radius=10).pack(fill='x', pady=(10, 0))
             label = '请通过安全通道传递至控制端 PC 填入；授权认证完成后本窗口将自动关闭。'
-        tk.Label(wrap, text=label, bg=PALETTE['PAPER'], fg=PALETTE['MUTED'], font=('Segoe UI', 9), wraplength=360, justify='left').pack(pady=(10, 0))
+        tk.Label(wrap, text=label, bg=PALETTE['PAPER'], fg=PALETTE['MUTED'], font=('Microsoft YaHei UI', 9), wraplength=400, justify='left').pack(pady=(10, 0))
 
     def start_host(self):
         if self.task:
@@ -1826,13 +1726,39 @@ class Desktop:
                 ManagedSunshine(direct=True).stop(cfg, lambda _m: None)
 
     def switch_to_hub_mode(self):
+        if self._on_switch_hub is not None:
+            self._on_switch_hub()
+            return
         cfg = load_config()
         cfg.client_mode = 'hub'
         save_config(cfg)
         self.switch_to_mode = 'hub'
         self.close()
 
+    def suspend_for_switch(self, stop_sunshine=False):
+        self.stop()
+        self.running = False
+        if self._poll_after_id is not None:
+            with _suppress_tk():
+                self.root.after_cancel(self._poll_after_id)
+            self._poll_after_id = None
+        self._shutdown_net_loop()
+        if stop_sunshine:
+            self._stop_same_dir_sunshine()
+
+    def resume_in_shell(self):
+        if self.running:
+            return
+        self.running = True
+        self._poll_after_id = self.root.after(25, self._poll_ui_queue)
+        self._refresh_identity_views()
+        self._refresh_badges()
+        self._refresh_et_card()
+
     def quit_app(self):
+        if self._on_quit_app is not None:
+            self._on_quit_app()
+            return
         self.close()
 
     def close(self):
@@ -1843,8 +1769,9 @@ class Desktop:
             with _suppress_tk():
                 self.root.after_cancel(self._poll_after_id)
             self._poll_after_id = None
-        with _suppress_tk():
-            self.root.quit()
+        if not self._embedded:
+            with _suppress_tk():
+                self.root.quit()
 
     def run_mainloop(self):
         self._start_tray()

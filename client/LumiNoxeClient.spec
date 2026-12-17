@@ -37,6 +37,7 @@ a = Analysis(
         'src.direct.gateway',
         'src.direct.mobile',
         'src.direct.overlay',
+        'src.direct.qrgen',
         'src.direct.session',
         'src.direct.transport',
     ],

@@ -263,6 +263,8 @@ class EasyTier:
                 self.instances.add(self.name)
                 self.ffi = ffi
         else:
+            if self.executable and Path(self.executable).name == 'easytier-core.exe' and not Path(self.executable).is_file():
+                ensure_windows_tier(Path(self.executable).parent)
             self.temp = tempfile.TemporaryDirectory(prefix='lnx-')
             path = Path(self.temp.name) / 'network.toml'
             path.write_bytes(data)
@@ -395,10 +397,47 @@ def filter_reachable_peers(peers, timeout=1.5):
     return reachable, results
 
 
+EASYTIER_WIN_SHA256 = '27af91e270e554709b048bd32327fefd2dfce5062ae1e8701af7550c6f525f84'
+EASYTIER_WIN_URL = 'https://api.github.com/repos/EasyTier/EasyTier/releases/assets/418406680'
+
+
 def windows_tier(root):
     root = Path(root)
     dll = root / 'easytier_ffi.dll'
     return EasyTier(library=dll if dll.exists() else None, executable=root / 'easytier-core.exe')
+
+
+def ensure_windows_tier(root, log=None):
+    """Ensure EasyTier Windows runtime exists, downloading & verifying SHA-256 if missing."""
+    import hashlib
+    import io
+    import os
+    import urllib.request
+    import zipfile
+
+    root = Path(root)
+    if (root / 'easytier_ffi.dll').is_file() or (root / 'easytier-core.exe').is_file():
+        return windows_tier(root)
+    if log:
+        log('正在自动下载并校验 EasyTier P2P 运行时组件...')
+    req = urllib.request.Request(
+        EASYTIER_WIN_URL,
+        headers={'Accept': 'application/octet-stream', 'User-Agent': 'LumiNoxe'},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler())
+    with opener.open(req, timeout=120) as resp:
+        data = resp.read()
+    if hashlib.sha256(data).hexdigest() != EASYTIER_WIN_SHA256:
+        raise ValueError('EasyTier package digest mismatch')
+    root.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for name in ('easytier-core.exe', 'Packet.dll', 'wintun.dll'):
+            tmp = root / f'.{name}.part'
+            tmp.write_bytes(archive.read('easytier-windows-x86_64/' + name))
+            os.replace(tmp, root / name)
+    if log:
+        log('EasyTier P2P 运行时准备就绪')
+    return windows_tier(root)
 
 
 def forward_port(tier, secret, peer=DEFAULT_PEERS):

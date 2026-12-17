@@ -402,8 +402,39 @@ def _make_icons() -> dict[str, ImageTk.PhotoImage]:
 
         return _fn
 
+    def draw_android(d, s: int) -> None:
+        lw = max(4, s // 14)
+        d.rounded_rectangle([s * 0.24, s * 0.10, s * 0.76, s * 0.90], radius=s * 0.14, fill=PALETTE["SAGE"], outline=PALETTE["GREEN"], width=lw)
+        d.rounded_rectangle([s * 0.32, s * 0.20, s * 0.68, s * 0.74], radius=s * 0.06, fill=PALETTE["CARD"])
+        d.ellipse([s * 0.46, s * 0.78, s * 0.54, s * 0.86], fill=PALETTE["GREEN"])
+
+    def draw_qr(color: str):
+        def _fn(d, s: int) -> None:
+            lw = max(2, s // 18)
+            for rx, ry in ((0.14, 0.14), (0.56, 0.14), (0.14, 0.56)):
+                d.rounded_rectangle([s * rx, s * ry, s * (rx + 0.30), s * (ry + 0.30)], radius=s * 0.04, outline=color, width=lw)
+                d.rectangle([s * (rx + 0.09), s * (ry + 0.09), s * (rx + 0.21), s * (ry + 0.21)], fill=color)
+            for fx, fy in ((0.58, 0.58), (0.74, 0.58), (0.58, 0.74), (0.74, 0.74)):
+                d.rectangle([s * fx, s * fy, s * (fx + 0.11), s * (fy + 0.11)], fill=color)
+        return _fn
+
+    def draw_nodes(color: str):
+        def _fn(d, s: int) -> None:
+            lw = max(2, s // 18)
+            d.line([(s * 0.24, s * 0.30), (s * 0.76, s * 0.30)], fill=color, width=lw)
+            d.line([(s * 0.24, s * 0.30), (s * 0.50, s * 0.74)], fill=color, width=lw)
+            d.line([(s * 0.76, s * 0.30), (s * 0.50, s * 0.74)], fill=color, width=lw)
+            for cx, cy in ((0.24, 0.30), (0.76, 0.30), (0.50, 0.74)):
+                d.ellipse([s * (cx - 0.13), s * (cy - 0.13), s * (cx + 0.13), s * (cy + 0.13)], fill=PALETTE["PEACH"], outline=color, width=lw)
+        return _fn
+
     out["sunshine"] = build(34, draw_sunshine)
     out["pc"] = build(16, draw_pc)
+    out["pc_lg"] = build(32, draw_pc)
+    out["android_lg"] = build(32, draw_android)
+    out["pc_ink"] = build(14, draw_pc)
+    out["qr_ink"] = build(14, draw_qr(PALETTE["INK"]))
+    out["nodes_ink"] = build(14, draw_nodes(PALETTE["INK"]))
     out["bolt_white"] = build(15, draw_bolt(PALETTE["WHITE"]))
     out["bolt_clay"] = build(15, draw_bolt(PALETTE["CLAY"]))
     out["refresh_ink"] = build(14, draw_refresh(PALETTE["INK"]))
@@ -600,7 +631,7 @@ class PillButton(tk.Canvas):
 class _SegmentedTabHost(tk.Frame):
     """Warm segmented capsule tab bar providing ttk.Notebook-compatible .select()/.index()."""
 
-    def __init__(self, parent: tk.Widget) -> None:
+    def __init__(self, parent: tk.Widget, on_change=None) -> None:
         super().__init__(parent, bg=PALETTE["PAPER"])
         self._bar = tk.Frame(self, bg=PALETTE["OAT"], highlightbackground=PALETTE["LINE"], highlightthickness=1, padx=4, pady=4)
         self._bar.pack(fill="x", padx=14, pady=(0, 8))
@@ -609,6 +640,7 @@ class _SegmentedTabHost(tk.Frame):
         self._tabs: list[tk.Widget] = []
         self._btns: list[PillButton] = []
         self._current: int = 0
+        self._on_change = on_change
 
     def add(self, child: tk.Widget, *, text: str) -> None:
         idx = len(self._tabs)
@@ -652,6 +684,8 @@ class _SegmentedTabHost(tk.Frame):
                     border=None,
                 )
         self._current = idx
+        if self._on_change is not None:
+            self._on_change(idx)
         return idx
 
     def index(self, item) -> int:
@@ -660,8 +694,43 @@ class _SegmentedTabHost(tk.Frame):
         return self._tabs.index(item)
 
 
+class ModeSwitchBar(tk.Frame):
+    """Unified header capsule toggle for Hub <-> Direct in-place mode switching."""
+
+    def __init__(self, parent: tk.Widget, current_mode: str, on_select) -> None:
+        super().__init__(parent, bg=PALETTE["OAT"], highlightbackground=PALETTE["LINE"], highlightthickness=1, padx=3, pady=2)
+        self._btns: dict[str, PillButton] = {}
+        for idx, (key, label) in enumerate((("hub", "Hub 云私服"), ("direct", "Direct 直连"))):
+            active = (key == current_mode)
+            btn = PillButton(
+                self,
+                label,
+                lambda k=key: on_select(k),
+                bg=PALETTE["CARD"] if active else PALETTE["OAT"],
+                hover_bg=PALETTE["CARD"] if active else PALETTE["OAT_HOVER"],
+                fg=PALETTE["INK"] if active else PALETTE["MUTED"],
+                border=PALETTE["LINE"] if active else None,
+                height=22,
+                radius=7,
+                pad_x=9,
+                font=("Microsoft YaHei UI", 8, "bold"),
+            )
+            btn.pack(side="left", padx=(0 if idx == 0 else 2, 0))
+            self._btns[key] = btn
+
+    def set_mode(self, mode: str) -> None:
+        for key, btn in self._btns.items():
+            active = (key == mode)
+            btn.configure_style(
+                bg=PALETTE["CARD"] if active else PALETTE["OAT"],
+                hover_bg=PALETTE["CARD"] if active else PALETTE["OAT_HOVER"],
+                fg=PALETTE["INK"] if active else PALETTE["MUTED"],
+                border=PALETTE["LINE"] if active else None,
+            )
+
+
 class LumiNoxeClientApp(tk.Tk):
-    def __init__(self, start_in_background: bool = False) -> None:
+    def __init__(self, start_in_background: bool = False, initial_mode: str = "hub") -> None:
         super().__init__()
         self._busy = False
         self._adv_open = False
@@ -676,6 +745,11 @@ class LumiNoxeClientApp(tk.Tk):
         self._tunnel: EmbeddedTunnelClient | None = None
         self._tray_icon: pystray.Icon | None = None
         self.switch_to_mode: str | None = None
+        self._active_mode: str = "direct" if str(initial_mode).lower() == "direct" else "hub"
+        self._hub_container = tk.Frame(self, bg=PALETTE["PAPER"])
+        self._direct_container = tk.Frame(self, bg=PALETTE["PAPER"])
+        self._direct_ctrl = None
+        self._hub_built = False
         self._hdr: tk.Frame | None = None
         self._nb: _SegmentedTabHost | None = None
         self._last_status: dict | None = None
@@ -693,8 +767,15 @@ class LumiNoxeClientApp(tk.Tk):
 
         self._icons = _make_icons()
         self._configure_styles()
-        self._build_all_ui(self._cfg, active_tab=0)
-        self._log_startup()
+
+        if self._active_mode == "direct":
+            self._ensure_direct_built()
+            self._direct_container.pack(fill="both", expand=True)
+            self.title(f"LumiNoxe Direct v{__version__}")
+        else:
+            self._build_all_ui(self._cfg, active_tab=0)
+            self._hub_container.pack(fill="both", expand=True)
+            self._log_startup()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close_to_tray)
         self._start_tray()
@@ -702,9 +783,23 @@ class LumiNoxeClientApp(tk.Tk):
         if start_in_background:
             self.withdraw()
 
-        self.after(500, self._startup_housekeeping)
-        self.after(400, self._schedule_poll)
+        if self._active_mode == "hub":
+            self.after(500, self._startup_housekeeping)
+            self.after(400, self._schedule_poll)
         self.after(6 * 3600 * 1000, self._periodic_cache_cleanup)
+
+    def _ensure_direct_built(self) -> None:
+        if self._direct_ctrl is not None:
+            return
+        from .direct.desktop import Desktop
+
+        self._direct_ctrl = Desktop(
+            master=self,
+            container=self._direct_container,
+            on_switch_hub=self._switch_to_hub_mode,
+            on_quit_app=self._quit_app,
+            shared_icons=self._icons,
+        )
 
     def _t(self, key: str, **kwargs) -> str:
         return tr(self._lang, key, **kwargs)
@@ -725,6 +820,7 @@ class LumiNoxeClientApp(tk.Tk):
         s.configure("Log.TRadiobutton", background=PALETTE["PAPER"], foreground=PALETTE["INK"], font=("Microsoft YaHei UI", 9, "bold"))
 
     def _build_all_ui(self, cfg: ClientConfig, active_tab: int = 0) -> None:
+        self._hub_built = True
         self.title(f"{self._t('app_name')} v{__version__}")
         if self._hdr is not None:
             self._hdr.destroy()
@@ -769,16 +865,16 @@ class LumiNoxeClientApp(tk.Tk):
         menu.tk_popup(x, y)
 
     def _switch_to_direct_mode(self) -> None:
-        if self._quitting:
+        if self._quitting or self._active_mode == "direct":
             return
-        cur_cfg = self._read_from_ui()
+        cur_cfg = self._read_from_ui() if self._hub_built and self._vars else load_config()
         cur_cfg.client_mode = "direct"
+        self._cfg = cur_cfg
         save_config(cur_cfg)
-        self.switch_to_mode = "direct"
-        self._quitting = True
         try:
             if self._tunnel:
                 self._tunnel.stop()
+                self._tunnel = None
         except Exception:
             pass
         try:
@@ -786,12 +882,37 @@ class LumiNoxeClientApp(tk.Tk):
                 self._web_mgr.stop(cur_cfg, lambda _m: None)
         except Exception:
             pass
-        try:
-            if self._tray_icon:
-                self._tray_icon.stop()
-        except Exception:
-            pass
-        self.destroy()
+        self._active_mode = "direct"
+        self._hub_container.pack_forget()
+        self._ensure_direct_built()
+        if self._direct_ctrl is not None and hasattr(self._direct_ctrl, "resume_in_shell"):
+            self._direct_ctrl.resume_in_shell()
+        self._direct_container.pack(fill="both", expand=True)
+        self.title(f"LumiNoxe Direct v{__version__}")
+        self._refresh_tray_menu()
+
+    def _switch_to_hub_mode(self) -> None:
+        if self._quitting or self._active_mode == "hub":
+            return
+        cfg = load_config()
+        cfg.client_mode = "hub"
+        self._cfg = cfg
+        save_config(cfg)
+        if self._direct_ctrl is not None:
+            try:
+                self._direct_ctrl.suspend_for_switch(stop_sunshine=False)
+            except Exception:
+                pass
+        self._direct_container.pack_forget()
+        self._active_mode = "hub"
+        if not self._hub_built:
+            self._build_all_ui(cfg, active_tab=0)
+            self._log_startup()
+            self.after(300, self._startup_housekeeping)
+        self._hub_container.pack(fill="both", expand=True)
+        self.title(f"{self._t('app_name')} v{__version__}")
+        self._refresh_tray_menu()
+        self.after(150, self._schedule_poll)
 
     def _switch_language(self, code: str) -> None:
         if code == self._lang:
@@ -813,11 +934,22 @@ class LumiNoxeClientApp(tk.Tk):
 
     # -------------------- System Tray --------------------
     def _build_tray_menu(self) -> pystray.Menu:
+        title_mode = "LumiNoxe Direct" if self._active_mode == "direct" else self._t("app_name")
+        if self._tray_icon is not None:
+            self._tray_icon.title = title_mode
+        if self._active_mode == "direct":
+            return pystray.Menu(
+                pystray.MenuItem(self._t("tray_show"), lambda icon, item: self.after(0, self._show_window), default=True),
+                pystray.MenuItem("切换至 Hub 云私服模式", lambda icon, item: self.after(0, self._switch_to_hub_mode)),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem(self._t("tray_quit"), lambda icon, item: self.after(0, self._quit_app)),
+            )
         return pystray.Menu(
             pystray.MenuItem(self._t("tray_show"), lambda icon, item: self.after(0, self._show_window), default=True),
             pystray.MenuItem(self._t("tray_portal"), lambda icon, item: self.after(0, self._open_portal)),
             pystray.MenuItem(self._t("tray_restart_tun"), lambda icon, item: self.after(0, self._restart_tunnel_btn)),
             pystray.MenuItem(self._t("tray_clean_restart"), lambda icon, item: self.after(0, self._on_clean_and_restart_all)),
+            pystray.MenuItem("切换至 Direct 直连模式", lambda icon, item: self.after(0, self._switch_to_direct_mode)),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(self._t("tray_quit"), lambda icon, item: self.after(0, self._quit_app)),
         )
@@ -860,7 +992,20 @@ class LumiNoxeClientApp(tk.Tk):
     def _quit_app(self) -> None:
         if self._quitting:
             return
-        cfg = self._read_from_ui()
+        if self._active_mode == "direct" and self._direct_ctrl is not None:
+            self._quitting = True
+            try:
+                self._direct_ctrl.suspend_for_switch(stop_sunshine=True)
+            except Exception:
+                pass
+            try:
+                if self._tray_icon:
+                    self._tray_icon.stop()
+            except Exception:
+                pass
+            self.destroy()
+            return
+        cfg = self._read_from_ui() if (self._hub_built and self._vars) else self._cfg
         if is_system_daemon_alive(cfg):
             ans = messagebox.askyesnocancel(self._t("dlg_quit_sys_t"), self._t("dlg_quit_sys_m"))
             if ans is None:
@@ -877,6 +1022,11 @@ class LumiNoxeClientApp(tk.Tk):
             except Exception:
                 pass
             try:
+                if self._direct_ctrl is not None:
+                    self._direct_ctrl.suspend_for_switch(stop_sunshine=True)
+            except Exception:
+                pass
+            try:
                 if self._tray_icon:
                     self._tray_icon.stop()
             except Exception:
@@ -888,6 +1038,11 @@ class LumiNoxeClientApp(tk.Tk):
         try:
             if self._tunnel:
                 self._tunnel.stop()
+        except Exception:
+            pass
+        try:
+            if self._direct_ctrl is not None:
+                self._direct_ctrl.suspend_for_switch(stop_sunshine=True)
         except Exception:
             pass
         try:
@@ -907,7 +1062,7 @@ class LumiNoxeClientApp(tk.Tk):
 
     # -------------------- Header (Warm Paper + Sunshine Sun + Pill Badges) --------------------
     def _build_header(self) -> None:
-        hdr = tk.Frame(self, bg=PALETTE["PAPER"], height=82)
+        hdr = tk.Frame(self._hub_container, bg=PALETTE["PAPER"], height=82)
         hdr.pack(fill="x", side="top", padx=14, pady=(10, 4))
         hdr.pack_propagate(False)
         self._hdr = hdr
@@ -954,20 +1109,12 @@ class LumiNoxeClientApp(tk.Tk):
         )
         self._lang_btn.pack(side="right", padx=(6, 0))
 
-        self._direct_btn = PillButton(
+        self._mode_switch = ModeSwitchBar(
             top_row,
-            "Direct 直连",
-            self._switch_to_direct_mode,
-            bg=PALETTE["PEACH"],
-            hover_bg=PALETTE["OAT_HOVER"],
-            fg=PALETTE["RUST"],
-            border=PALETTE["LINE"],
-            height=26,
-            radius=9,
-            pad_x=9,
-            font=("Microsoft YaHei UI", 8, "bold"),
+            current_mode="hub",
+            on_select=lambda m: self._switch_to_direct_mode() if m == "direct" else None,
         )
-        self._direct_btn.pack(side="right", padx=(6, 0))
+        self._mode_switch.pack(side="right", padx=(6, 0))
 
         if is_admin():
             PillBadge(
@@ -1018,7 +1165,7 @@ class LumiNoxeClientApp(tk.Tk):
 
     # -------------------- Segmented Tabs --------------------
     def _build_tabs(self) -> None:
-        self._nb = _SegmentedTabHost(self)
+        self._nb = _SegmentedTabHost(self._hub_container)
         self._nb.pack(fill="both", expand=True)
 
         self._t_main = tk.Frame(self._nb._slot, bg=PALETTE["PAPER"])
@@ -1988,7 +2135,7 @@ class LumiNoxeClientApp(tk.Tk):
         self._log(f"Bundled packages: {ok}/{len(pkgs)} ready.")
 
     def _schedule_poll(self) -> None:
-        if self._quitting:
+        if self._quitting or self._active_mode != "hub":
             return
         cfg = self._read_from_ui()
         t_ok = bool(self._tunnel and self._tunnel.is_connected)
@@ -1998,15 +2145,15 @@ class LumiNoxeClientApp(tk.Tk):
     def _poll(self, cfg: ClientConfig, t_ok: bool, t_det: str) -> None:
         try:
             st = get_service_statuses(cfg, t_ok, t_det)
-            if not self._quitting:
+            if not self._quitting and self._active_mode == "hub":
                 self.after(0, self._apply_status, st)
         except Exception:
             pass
-        if not self._quitting:
+        if not self._quitting and self._active_mode == "hub":
             self.after(4000, self._schedule_poll)
 
     def _apply_status(self, st: dict) -> None:
-        if self._quitting:
+        if self._quitting or self._active_mode != "hub":
             return
         self._last_status = st
 
@@ -2320,7 +2467,7 @@ class LumiNoxeClientApp(tk.Tk):
             _reprobe()
 
 
-def launch_gui(start_in_background: bool = False) -> str | None:
-    app = LumiNoxeClientApp(start_in_background=start_in_background)
+def launch_gui(start_in_background: bool = False, initial_mode: str = "hub") -> str | None:
+    app = LumiNoxeClientApp(start_in_background=start_in_background, initial_mode=initial_mode)
     app.mainloop()
     return app.switch_to_mode

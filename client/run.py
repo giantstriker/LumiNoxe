@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-_BUILTIN_OTA_REV = 34
+_BUILTIN_OTA_REV = 35
 
 
 class _OtaSrcFinder(importlib.abc.MetaPathFinder):

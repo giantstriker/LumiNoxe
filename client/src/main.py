@@ -346,13 +346,9 @@ def main() -> None:
         mode = "direct" if str(getattr(load_config(), "client_mode", "hub")).lower() == "direct" else "hub"
 
     while True:
-        if mode == "direct":
-            from .direct.desktop import launch as launch_direct
-            next_mode = launch_direct()
-        else:
-            from .ui import launch_gui
-            next_mode = launch_gui(start_in_background=bg_flag)
-            bg_flag = False
+        from .ui import launch_gui
+        next_mode = launch_gui(start_in_background=bg_flag, initial_mode=mode)
+        bg_flag = False
         if next_mode not in ("hub", "direct"):
             break
         mode = next_mode

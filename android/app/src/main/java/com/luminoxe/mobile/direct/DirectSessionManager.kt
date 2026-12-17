@@ -383,13 +383,13 @@ class DirectSessionManager(
         }.apply { isDaemon = true }.start()
     }
 
-    fun start() {
+    fun start(initialTab: String = "overview") {
         configuredPeers = loadSavedPeers()
         loadHosts()
         hosts.forEach {
             it.status = "正在粗扫描 EasyTier 服务器..."
         }
-        show()
+        showTab(initialTab)
         runCoarsePeerScan(autoStartP2pAfter = hosts.isNotEmpty())
     }
 

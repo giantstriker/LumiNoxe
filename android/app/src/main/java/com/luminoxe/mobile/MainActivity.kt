@@ -116,31 +116,42 @@ class MainActivity : Activity() {
         if (!BuildConfig.ENABLE_HUB || !BuildConfig.ENABLE_DIRECT) return
         val next = if (nextRaw == "direct") "direct" else "hub"
         if (next == appMode) return
+        val stayTab = if (currentTabKey == "settings" || (directSession?.isPanelVisible() == true && next == "hub")) {
+            "settings"
+        } else {
+            "overview"
+        }
         appMode = next
         SecureVault.putString(getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE), KEY_APP_MODE, appMode)
-        applyActiveAppMode()
+        applyActiveAppMode(initialTab = stayTab)
     }
 
-    private fun applyActiveAppMode() {
+    private fun applyActiveAppMode(initialTab: String = "overview") {
         setStreamLandscape(false)
         if (isDirectMode()) {
             p2pHelper.destroy()
             settingsHandle.rootView.visibility = View.GONE
             bottomTabBar.visibility = View.GONE
             streamBackPill.visibility = View.GONE
-            webView.loadUrl("about:blank")
-            getOrCreateDirect().start()
+            webView.onPause()
+            getOrCreateDirect().start(initialTab)
         } else {
-            directSession?.stop()
-            directSession?.detachPanel()
+            val wasDirect = directSession != null
+            val dm = directSession
+            dm?.stop()
+            dm?.detachPanel()
             streamBackPill.visibility = View.GONE
             val savedUrl = getSavedUrl()
             bottomTabBar.visibility = View.VISIBLE
+            webView.onResume()
             if (savedUrl.isBlank()) {
                 switchTab("settings")
             } else {
-                switchTab("overview")
-                webView.loadUrl(savedUrl)
+                val curUrl = webView.url ?: ""
+                if (curUrl.isBlank() || curUrl == "about:blank" || (wasDirect && dm?.allows(curUrl) == true)) {
+                    webView.loadUrl(savedUrl)
+                }
+                switchTab(initialTab)
             }
         }
     }
