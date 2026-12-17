@@ -142,7 +142,7 @@
 
   function isStreamCanvasTarget(el) {
     if (!el || typeof el.closest !== "function") return false;
-    if (el.closest("#sidebar-root, #lp-sidebar-handle, #modal-overlay, #notification-list, #lp-stats-hud, #lp-tc-ball, #lp-afk-pill, #lp-zoom-pill, #lp-bg-pill, #lp-bg-card, #lp-tc-menu, #lp-tc-backdrop, #lp-afk-menu, #lp-mode-menu, #lp-gyro-panel, #lp-gyro-backdrop, #lp-vkbd, #lp-tc-editbar, #lp-tc-drawer, #lp-gp-pop, #lp-gp-backdrop, #lp-plugin-mgr, #lp-plugin-backdrop, #lp-stream-gate-overlay, #lp-kicked-overlay, [data-lp-popup='1']")) {
+    if (el.closest("#sidebar-root, #lp-sidebar-handle, #modal-overlay, #notification-list, #lp-stats-hud, #lp-tc-ball, #lp-afk-pill, #lp-zoom-pill, #lp-bg-pill, #lp-bg-card, #lp-tc-menu, #lp-tc-backdrop, #lp-afk-menu, #lp-mode-menu, #lp-gyro-panel, #lp-gyro-backdrop, #lp-vkbd, #lp-tc-editbar, #lp-tc-drawer, #lp-gp-pop, #lp-gp-backdrop, #lp-plugin-mgr, #lp-plugin-backdrop, #lp-confirm-backdrop, #lp-confirm, #lp-stream-gate-overlay, #lp-kicked-overlay, [data-lp-popup='1']")) {
       return false;
     }
     return Boolean(el.closest("#input, #root, .video-stream") || el === document.body || el === document.documentElement);
@@ -285,6 +285,7 @@
     if (sr && sr.classList.contains("sidebar-show")) return true;
     var mo = document.getElementById("modal-overlay");
     if (mo && !mo.classList.contains("modal-disabled")) return true;
+    if (document.getElementById("lp-confirm-backdrop") || document.getElementById("lp-confirm")) return true;
     return false;
   }
 

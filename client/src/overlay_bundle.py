@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-OVERLAY_REV = 114
+OVERLAY_REV = 115
 PLUGIN_SCHEMA = 2
 
 _SAFE_PLUGIN_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}\.js$")

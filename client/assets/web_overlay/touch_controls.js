@@ -1218,7 +1218,7 @@
   let lastStreamPt = null;
   function isOverlayUiTarget(target) {
     if (!target || typeof target.closest !== "function") return false;
-    return Boolean(target.closest("#lp-tc-layer, #lp-tc-ball, #lp-gp-pop, #lp-gp-backdrop, #lp-tc-menu, #lp-tc-backdrop, #lp-tc-editbar, #lp-tc-drawer, #lp-vkbd, #lp-bg-card, #sidebar-root, #lp-sidebar-handle, #lp-stream-gate-overlay, #lp-kicked-overlay"));
+    return Boolean(target.closest("#lp-tc-layer, #lp-tc-ball, #lp-gp-pop, #lp-gp-backdrop, #lp-tc-menu, #lp-tc-backdrop, #lp-tc-editbar, #lp-tc-drawer, #lp-vkbd, #lp-bg-card, #lp-confirm-backdrop, #lp-confirm, #sidebar-root, #lp-sidebar-handle, #lp-stream-gate-overlay, #lp-kicked-overlay"));
   }
   function recordStreamPoint(x, y) {
     if (Number.isFinite(x) && Number.isFinite(y)) lastStreamPt = { x, y };
@@ -2998,18 +2998,16 @@
   }
 
   function confirmChange(label) {
-    const dialog = document.createElement("dialog");
-    dialog.id = "lp-confirm";
     const local = LANG.startsWith("zh");
-    dialog.innerHTML = '<form method="dialog"><p></p><button autofocus value="no"></button><button value="yes"></button></form>';
-    dialog.querySelector("p").textContent = label + (local ? "？当前布局将被修改。" : "? This changes your layout.");
-    dialog.querySelector("button").textContent = local ? "取消" : "Cancel";
-    dialog.querySelector("button:last-child").textContent = local ? "确认" : "Confirm";
-    document.body.append(dialog);
-    return new Promise(resolve => {
-      dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue === "yes"); };
-      dialog.showModal();
-    });
+    const msg = label + (local ? "？当前布局将被修改。" : "? This changes your layout.");
+    if (typeof window.__LP_SHOW_CONFIRM__ === "function") {
+      return window.__LP_SHOW_CONFIRM__({
+        message: msg,
+        cancelText: local ? "取消" : "Cancel",
+        okText: local ? "确认" : "Confirm",
+      });
+    }
+    return Promise.resolve(window.confirm(msg));
   }
 
   function renderMenu() {
@@ -4213,7 +4211,7 @@
 
     // Allow Escape key to close menu / popover / drawer cleanly
     window.addEventListener("keydown", (e) => {
-      if (document.getElementById("lp-confirm") || e.key !== "Escape") return;
+      if (document.getElementById("lp-confirm-backdrop") || document.getElementById("lp-confirm") || e.key !== "Escape") return;
       if (gpPopOpen) {
         e.preventDefault();
         e.stopPropagation();
@@ -4401,7 +4399,7 @@
     }
 
     window.addEventListener("touchstart", (e) => {
-      if (editMode || menuOpen || afkMenuOpen || modeMenuOpen || gpPopOpen) return;
+      if (editMode || menuOpen || afkMenuOpen || modeMenuOpen || gpPopOpen || document.getElementById("lp-confirm-backdrop") || document.getElementById("lp-confirm")) return;
       const n = e.touches.length;
       if (n === 2 && allNonUi(e.touches)) {
         beginPinch(e.touches);

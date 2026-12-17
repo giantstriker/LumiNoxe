@@ -229,12 +229,16 @@
   html :is(#lp-tc-menu,#lp-mode-menu,#lp-afk-menu,#sidebar-parent,#lp-tc-drawer){
     background:var(--lp-card)!important;backdrop-filter:none!important
   }
-  #lp-confirm{background:var(--lp-card);color:var(--lp-ink);padding:24px;border:1px solid var(--lp-line);border-radius:18px}
-  #lp-confirm::backdrop{background:#11182788}
-  #lp-confirm form,html #lp-tc-drawer .lp-dfoot{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:12px}
-  #lp-confirm p{width:100%;margin:0 0 12px}
-  #lp-confirm button,#lp-theme-btn{border-radius:10px;background:var(--lp-oat);color:var(--lp-ink);border:1px solid var(--lp-line);padding:10px 16px;cursor:pointer}
-  #lp-confirm button:last-child,html #lp-tc-drawer button.lp-danger,html #lp-tc-editbar #lpe-rst,html #sidebar-parent button.lp-interrupt{
+  #lp-confirm-backdrop{position:fixed;inset:0;z-index:99999;background:rgba(17,24,39,.56);display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;pointer-events:auto;touch-action:none}
+  #lp-confirm{position:relative;width:min(380px,calc(100vw - 32px));max-width:100%;box-sizing:border-box;background:var(--lp-card);color:var(--lp-ink);padding:22px;border:1px solid var(--lp-line);border-radius:18px;box-shadow:0 18px 48px rgba(0,0,0,.36);pointer-events:auto;touch-action:manipulation;font-family:inherit}
+  #lp-confirm p{width:100%;margin:0 0 18px;font-size:15.5px;font-weight:700;line-height:1.45;color:var(--lp-ink)}
+  #lp-confirm .lp-confirm-actions,html #lp-tc-drawer .lp-dfoot{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:12px}
+  #lp-confirm button,#lp-theme-btn{border-radius:11px;background:var(--lp-oat);color:var(--lp-ink);border:1px solid var(--lp-line);padding:11px 16px;min-height:46px;font-size:14.5px;font-weight:600;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+  #lp-confirm .lp-confirm-actions button{flex:1 1 120px}
+  #lp-confirm button.lp-confirm-ok,html #lp-tc-drawer button.lp-danger,html #lp-tc-editbar #lpe-rst,html #sidebar-parent button.lp-interrupt{
+    color:#fffefa!important;border-color:transparent!important;background:#c04835!important;font-weight:700!important
+  }
+  html #lp-tc-drawer button.lp-danger,html #lp-tc-editbar #lpe-rst,html #sidebar-parent button.lp-interrupt{
     color:var(--lp-red)!important;border-color:currentColor!important;background:transparent!important
   }
   html #lp-tc-drawer button.lp-danger{flex-basis:100%}
@@ -254,11 +258,11 @@
   #lp-actions{position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);font:12px system-ui;color:white;background:#101828ac;padding:5px 12px;border-radius:16px;pointer-events:none;z-index:89000;white-space:nowrap}
   @media(max-width:600px) and (orientation:portrait){
     :is(#lp-tc-menu,#lp-mode-menu,#lp-afk-menu,#lp-tc-editbar,#lp-tc-drawer,#lp-confirm,#lp-gp-pop,#sidebar-parent) button{min-height:42px!important}
-    #lp-confirm,html :is(#lp-tc-menu,#lp-mode-menu,#lp-afk-menu,#lp-tc-drawer).open{
+    html :is(#lp-tc-menu,#lp-mode-menu,#lp-afk-menu,#lp-tc-drawer).open{
       top:auto!important;left:0!important;bottom:0!important;transform:none!important;width:100%!important;max-width:none!important;
       box-sizing:border-box;margin:0;max-height:85dvh!important;overflow:auto;padding-bottom:calc(16px + env(safe-area-inset-bottom))!important
     }
-    #lp-confirm button{flex:1}
+    #lp-confirm{width:min(420px,calc(100vw - 24px))!important}
   }
   @media(max-width:540px){
     .lp-index .settings .input-div:has(>#lp-set-conn-pref) {flex-wrap:wrap!important}
@@ -736,7 +740,7 @@
     document.body.append(hint);
     let device = matchMedia("(pointer:coarse)").matches ? "touch" : "mouse";
     function panel() {
-      return document.querySelector("#lp-confirm[open]") ||
+      return document.querySelector("#lp-confirm") ||
         document.querySelector("#lp-net-diag-modal.open,#lp-tc-drawer.open,#lp-tc-menu.open,#lp-gp-pop.open,#lp-afk-menu.open,#lp-mode-menu.open,#lp-plugin-mgr.open,#lp-gyro-panel.open") ||
         (isSidebarOpen() && document.querySelector("#sidebar-parent"));
     }
@@ -786,7 +790,7 @@
       if (!box) { if (!hint.hidden) hint.hidden = true; return; }
       show("keys");
       if (box.id==="lp-confirm" && e.key==="Escape") {
-        e.stopImmediatePropagation();box.close("no");syncHint();return;
+        e.preventDefault();e.stopImmediatePropagation();if (typeof box.__lpClose === "function") box.__lpClose(false);syncHint();return;
       }
       if (e.target.matches?.("input,textarea,select,[contenteditable=true]")) return;
       if (box.id==="lp-confirm" && e.key==="Tab") return;
@@ -799,64 +803,163 @@
       e.preventDefault();e.stopImmediatePropagation();
       syncHint();
     },true);
-    const approved = new WeakSet();
-    window.addEventListener("click",e=>{
-      const btn=e.target.closest?.("#sidebar-parent button");
-      if (!btn || approved.has(btn) || !btn.matches("[data-lp-native-exit='1']") && !/^(exit|quit|disconnect|退出|断开|斷開|終了|切断|salir)/i.test(btn.textContent.trim())) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (document.getElementById("lp-confirm")) return;
-      const dialog=document.createElement("dialog");
-      dialog.id="lp-confirm";
-      dialog.innerHTML='<form method="dialog"><p></p><button autofocus value="no"></button><button value="yes"></button></form>';
-      dialog.querySelector("p").textContent=btn.textContent.trim()+"?";
-      dialog.querySelector("button").textContent=LANG.startsWith("zh")?"取消":"Cancel";
-      dialog.querySelector("button:last-child").textContent=btn.textContent;
-      const host = (document.fullscreenElement && document.fullscreenElement.append) ? document.fullscreenElement : document.body;
-      host.append(dialog);
-      const approveClick = () => {
-        if (btn.isConnected) {
-          approved.add(btn);
-          try {btn.click()} finally {approved.delete(btn)}
+    function showConfirmModal(opts) {
+      const o = opts || {};
+      if (document.getElementById("lp-confirm-backdrop") || document.getElementById("lp-confirm")) {
+        return Promise.resolve(false);
+      }
+      try {
+        if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
+      } catch (_e) {}
+
+      const backdrop = document.createElement("div");
+      backdrop.id = "lp-confirm-backdrop";
+      backdrop.setAttribute("data-lp-popup", "1");
+
+      const box = document.createElement("div");
+      box.id = "lp-confirm";
+      box.setAttribute("data-lp-popup", "1");
+      box.setAttribute("role", "dialog");
+      box.setAttribute("aria-modal", "true");
+
+      const msgEl = document.createElement("p");
+      msgEl.textContent = String(o.message || "");
+
+      const actions = document.createElement("div");
+      actions.className = "lp-confirm-actions";
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.textContent = String(o.cancelText || (LANG.startsWith("zh") ? "取消" : "Cancel"));
+
+      const okBtn = document.createElement("button");
+      okBtn.type = "button";
+      okBtn.className = "lp-confirm-ok";
+      okBtn.textContent = String(o.okText || (LANG.startsWith("zh") ? "确认" : "Confirm"));
+
+      actions.append(cancelBtn, okBtn);
+      box.append(msgEl, actions);
+      backdrop.appendChild(box);
+
+      // Isolate ALL touch/pointer/mouse/key events from reaching Moonlight's document listeners
+      // (fixes mobile click swallow AND click-through into the remote stream).
+      const isolateEvs = [
+        "touchstart", "touchmove", "touchend", "touchcancel",
+        "pointerdown", "pointermove", "pointerup", "pointercancel",
+        "mousedown", "mouseup", "mousemove", "wheel", "contextmenu",
+        "click", "dblclick", "keydown", "keyup", "keypress",
+      ];
+      isolateEvs.forEach((evName) => {
+        backdrop.addEventListener(evName, (ev) => {
+          ev.stopPropagation();
+          // Block synthetic stream/scroll activation when tapping empty backdrop, while allowing button clicks
+          if (ev.target === backdrop && (evName === "touchstart" || evName === "pointerdown" || evName === "mousedown")) {
+            ev.preventDefault();
+          }
+        });
+      });
+
+      const mount = () => {
+        const host = (document.fullscreenElement && document.fullscreenElement.append) ? document.fullscreenElement : document.body;
+        if (host && backdrop.parentNode !== host) {
+          host.append(backdrop);
         }
       };
-      dialog.onclose=()=>{
-        dialog.remove();
-        syncHint();
-        if(dialog.returnValue==="yes") approveClick();
+      mount();
+
+      const onFsChange = () => {
+        if (backdrop.isConnected) mount();
       };
-      try {
-        if (typeof dialog.showModal === "function") dialog.showModal();
-        else throw new Error("no showModal");
-      } catch {
-        dialog.remove();
+      document.addEventListener("fullscreenchange", onFsChange);
+      syncUiCursor();
+
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = (accepted) => {
+          if (settled) return;
+          settled = true;
+          document.removeEventListener("fullscreenchange", onFsChange);
+          backdrop.remove();
+          syncUiCursor();
+          syncHint();
+          resolve(Boolean(accepted));
+        };
+        box.__lpClose = finish;
+
+        cancelBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          finish(false);
+        });
+        okBtn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          finish(true);
+        });
+        try { cancelBtn.focus({ preventScroll: true }); } catch (_e) {}
         syncHint();
-        if (window.confirm(btn.textContent.trim()+"?")) approveClick();
-        return;
-      }
-      syncHint();
-    },true);
+      });
+    }
+    window.__LP_SHOW_CONFIRM__ = showConfirmModal;
+
+    const approved = new WeakSet();
+    window.addEventListener("click", e => {
+      const btn = e.target.closest?.("#sidebar-parent button");
+      if (!btn || approved.has(btn) || (!btn.matches("[data-lp-native-exit='1']") && !/^(exit|quit|disconnect|退出|断开|斷開|終了|切断|salir)/i.test(btn.textContent.trim()))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const approveClick = () => {
+        const targetBtn = btn.isConnected ? btn : document.querySelector("#sidebar-parent [data-lp-native-exit='1']");
+        if (targetBtn && targetBtn.isConnected) {
+          approved.add(targetBtn);
+          try { targetBtn.click(); } finally { approved.delete(targetBtn); }
+          return;
+        }
+        try {
+          const br = window.__LP_STREAM_BRIDGE__;
+          if (br && br.stream && typeof br.stream.stop === "function") {
+            Promise.resolve(br.stream.stop()).finally(() => { window.location.replace("./"); });
+            return;
+          }
+        } catch (_e) {}
+        window.location.replace("./");
+      };
+      showConfirmModal({
+        message: btn.textContent.trim() + "?",
+        cancelText: LANG.startsWith("zh") ? "取消" : "Cancel",
+        okText: btn.textContent.trim(),
+      }).then((accepted) => {
+        if (accepted) approveClick();
+      });
+    }, true);
     let previous = [];
+    let lastPadBox = null;
     setInterval(()=>{
       if (document.hidden || !document.hasFocus()) return;
       const box=panel();
       if (!box) {
         if (!hint.hidden) hint.hidden = true;
         previous = [];
+        lastPadBox = null;
         return;
       }
       syncHint();
       const pad = Array.from(navigator.getGamepads?.() || []).find(p=>p && p.mapping==="standard" && !p.id.includes("LumiNoxe Virtual"));
-      if (!pad) {previous=[];return}
+      if (!pad) {previous=[];lastPadBox=box;return}
       const now=pad.buttons.map(b=>b.pressed);
       now[12] ||= pad.axes[1]<-.6; now[13] ||= pad.axes[1]>.6;
       now[14] ||= pad.axes[0]<-.6; now[15] ||= pad.axes[0]>.6;
+      if (box !== lastPadBox) {
+        lastPadBox = box;
+        previous = now;
+        return;
+      }
       const key=now.findIndex((v,i)=>v&&!previous[i]);
       previous=now;
       if (key<0) return;
       show("pad");
       if (key===1) {
-        if (box.id==="lp-confirm") box.close("no");
+        if (box.id==="lp-confirm" && typeof box.__lpClose === "function") box.__lpClose(false);
         else if (box.id==="lp-net-diag-modal") box.classList.remove("open");
         else if (box.id==="sidebar-parent") closeMoonlightSidebar();
         else if (mgrOpen) closeManager();
@@ -2029,7 +2132,7 @@
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<polyline points="9 6 15 12 9 18"></polyline>' +
       "</svg>";
-    ["pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchend"].forEach(function (evName) {
+    ["pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchmove", "touchend", "touchcancel"].forEach(function (evName) {
       btn.addEventListener(evName, function (e) {
         e.stopPropagation();
       });

@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "overlay_rev": 114,
+  "overlay_rev": 115,
   "client_version": "1.0.7",
   "modules": [
     {
@@ -9,8 +9,8 @@
       "scope": "all",
       "core": true,
       "order": 10,
-      "size": 121773,
-      "sha256": "4429eddb50dd129db2376a745b0973520b522b39f1e4e02955be2ecc4fbac1c3"
+      "size": 126369,
+      "sha256": "4e66f38eba29e472881aa441b1e0187bf1d9f19cbc22125122069379fe1cbbeb"
     },
     {
       "id": "qos_defaults",
@@ -45,8 +45,8 @@
       "scope": "stream",
       "core": false,
       "order": 50,
-      "size": 7616,
-      "sha256": "d3821367902c2723a785644c523be24569e1f3d12a5e14744adf79c9091fff62"
+      "size": 7732,
+      "sha256": "86c455ea7c2540f8f143001387cb91977101424465e38926114f140c73c89559"
     },
     {
       "id": "game_mode",
@@ -54,8 +54,8 @@
       "scope": "stream",
       "core": false,
       "order": 60,
-      "size": 47226,
-      "sha256": "b527d43a9272684ce4ddb192d098aa07e935c72650dba3930fb5888982ad21d7"
+      "size": 47371,
+      "sha256": "4cd16c954df892f5d9f83843f35531b6d1d85bef638f9ed8892f3d6689957a87"
     },
     {
       "id": "gyro_motion",
@@ -72,8 +72,8 @@
       "scope": "stream",
       "core": false,
       "order": 80,
-      "size": 191207,
-      "sha256": "9c1194931a8c472124f93e1c01c883ff1d7a0e454d95661b47b9a6637ae7c7eb"
+      "size": 191062,
+      "sha256": "b5fae8cb8c5588feb9db11861451be2a061402c30fbc3d7e22693ee130509718"
     }
   ]
 }

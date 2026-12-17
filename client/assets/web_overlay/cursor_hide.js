@@ -89,6 +89,9 @@
       "body.stream #lp-plugin-backdrop," +
       "body.stream #lp-plugin-mgr," +
       "body.stream #lp-plugin-mgr *," +
+      "body.stream #lp-confirm-backdrop," +
+      "body.stream #lp-confirm," +
+      "body.stream #lp-confirm *," +
       "body.stream #lp-kicked-overlay," +
       "body.stream #lp-kicked-overlay *," +
       "body.stream #lp-stream-gate-overlay," +
