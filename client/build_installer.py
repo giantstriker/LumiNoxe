@@ -52,9 +52,11 @@ def main() -> int:
     ota_seed_dir = CLIENT_DIR / "assets" / "ota_seed"
     if ota_seed_dir.exists():
         shutil.rmtree(ota_seed_dir, ignore_errors=True)
-    (ota_seed_dir / "src").mkdir(parents=True, exist_ok=True)
+    (ota_seed_dir / "src" / "direct").mkdir(parents=True, exist_ok=True)
     for pyf in sorted((CLIENT_DIR / "src").glob("*.py")):
         shutil.copy2(pyf, ota_seed_dir / "src" / pyf.name)
+    for pyf in sorted((CLIENT_DIR / "src" / "direct").glob("*.py")):
+        shutil.copy2(pyf, ota_seed_dir / "src" / "direct" / pyf.name)
     try:
         run_step(
             [
@@ -84,8 +86,26 @@ def main() -> int:
     assert (sun_dir / "sunshine.exe").exists(), "sunshine.exe missing after extract"
     assert (mw_dir / "package" / "web-server.exe").exists(), "web-server.exe missing after extract"
 
-    # Copy LumiNoxe LICENSE/NOTICE/THIRD_PARTY_LICENSES (EN + _cn) into installed root for GPL-3.0 compliance
     repo_root = CLIENT_DIR.parent
+
+    # Pre-include EasyTier runtime if available locally (or ensure via GitHub release)
+    et_dir = rt / "easytier"
+    for cand_et in (
+        CLIENT_DIR / ".runtime" / "easytier",
+        Path(r"D:\LumiNoxe\.runtime\easytier"),
+        repo_root.parent / "LumiNoxe-Direct" / "client" / ".runtime" / "easytier",
+    ):
+        if (cand_et / "easytier-core.exe").is_file():
+            et_dir.mkdir(parents=True, exist_ok=True)
+            for fn in ("easytier-core.exe", "Packet.dll", "wintun.dll"):
+                if (cand_et / fn).is_file():
+                    shutil.copy2(cand_et / fn, et_dir / fn)
+            break
+    if not (et_dir / "easytier-core.exe").is_file():
+        from src.direct import bootstrap as _d_boot
+        _d_boot.ensure_windows_tier(et_dir, print)
+
+    # Copy LumiNoxe LICENSE/NOTICE/THIRD_PARTY_LICENSES (EN + _cn) into installed root for GPL-3.0 compliance
     for doc_name in (
         "LICENSE",
         "LICENSE_cn.md",
